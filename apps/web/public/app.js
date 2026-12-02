@@ -130,13 +130,68 @@ function renderTopExercises(list) {
   }
   el.innerHTML = list
     .map(
-      (e) => `<div class="exercise-row">
-        <div><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · ${fmtInt(e.volumeKg)} kg total</div></div>
+      (e) => `<div class="exercise-row exercise-row-col">
+        <div class="ex-name">${escapeHtml(e.title)}</div>
+        <div class="ex-meta">${e.sessions} sessions · ${fmtInt(e.volumeKg)} kg total</div>
         <div class="ex-meta">best ${e.bestWeightKg} kg · est. 1RM ${e.bestE1rmKg} kg</div>
       </div>`,
     )
     .join('');
 }
+
+async function loadRecent() {
+  const el = $('recent-workouts');
+  try {
+    const data = await api('/api/workouts?page=1&pageSize=5&q=');
+    if (!data.workouts.length) {
+      el.innerHTML = emptyState('No workouts yet — press Sync to load your history.');
+      return;
+    }
+    el.innerHTML = data.workouts
+      .map(
+        (w) => `<a class="recent-item" href="#history">
+          <span class="recent-title">${escapeHtml(w.title || 'Workout')}</span>
+          <span class="recent-meta">${w.stats.sets} sets · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${w.stats.durationMin} min` : ''}</span>
+          <span class="recent-date">${fmtDateTime(w.start_time)}</span>
+        </a>`,
+      )
+      .join('');
+  } catch {
+    el.innerHTML = emptyState('Sync your data to see your recent workouts.');
+  }
+}
+
+let chartTip = null;
+function ensureChartTip() {
+  if (!chartTip) {
+    chartTip = document.createElement('div');
+    chartTip.id = 'chart-tip';
+    chartTip.className = 'hidden';
+    document.body.appendChild(chartTip);
+  }
+  return chartTip;
+}
+document.addEventListener('mouseover', (e) => {
+  const dot = e.target.closest && e.target.closest('.chart-dot');
+  if (!dot) return;
+  const tip = ensureChartTip();
+  tip.textContent = dot.dataset.tip || '';
+  tip.classList.remove('hidden');
+});
+document.addEventListener('mousemove', (e) => {
+  if (!chartTip || chartTip.classList.contains('hidden')) return;
+  const pad = 12;
+  const r = chartTip.getBoundingClientRect();
+  let x = e.clientX + pad;
+  let y = e.clientY + pad;
+  if (x + r.width > window.innerWidth - 8) x = e.clientX - r.width - pad;
+  if (y + r.height > window.innerHeight - 8) y = e.clientY - r.height - pad;
+  chartTip.style.left = `${x}px`;
+  chartTip.style.top = `${y}px`;
+});
+document.addEventListener('mouseout', (e) => {
+  if (e.target.closest && e.target.closest('.chart-dot') && chartTip) chartTip.classList.add('hidden');
+});
 
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -177,6 +232,14 @@ async function loadWorkouts() {
   $('next-page').disabled = data.page >= data.pageCount;
 }
 
+function rpeCell(rpe) {
+  if (rpe == null || rpe === '') return '—';
+  const v = Math.min(10, Math.max(6, Number(rpe) || 6));
+  const hue = Math.round(120 - ((v - 6) / 4) * 120);
+  const pct = Math.round(((v - 6) / 4) * 100);
+  return `<div class="rpe-bar" title="RPE ${v}"><div class="rpe-fill" style="width:${pct}%;background:hsl(${hue} 70% 50%)"></div><span class="rpe-num">${v}</span></div>`;
+}
+
 function renderWorkoutDetail(w) {
   return (w.exercises || [])
     .map((ex) => {
@@ -187,7 +250,7 @@ function renderWorkoutDetail(w) {
             <td>${i + 1}${badge}</td>
             <td>${s.weight_kg != null ? escapeHtml(s.weight_kg) + ' kg' : '—'}</td>
             <td>${escapeHtml(s.reps ?? 0)}</td>
-            <td>${s.rpe ? escapeHtml(s.rpe) : '—'}</td>
+            <td>${rpeCell(s.rpe)}</td>
           </tr>`;
         })
         .join('');
@@ -211,7 +274,7 @@ function renderMeasurements(measurements) {
   }
   const latest = measurements[0];
   const chips = Object.entries(latest)
-    .filter(([k, v]) => k !== 'date' && v != null && typeof v === 'number')
+    .filter(([k, v]) => k !== 'date' && k !== 'id' && v != null && typeof v === 'number')
     .slice(0, 8)
     .map(([k, v]) => `<div class="measure-chip"><div class="m-label">${escapeHtml(k.replace(/_/g, ' '))} · ${escapeHtml(latest.date)}</div><div class="m-value">${v}</div></div>`)
     .join('');
@@ -241,7 +304,7 @@ function renderMeasurements(measurements) {
   chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}
     <polyline points="${points}" fill="none" stroke="#4ade80" stroke-width="2"/>
-    ${series.map((m, i) => `<circle cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="3" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
+    ${series.map((m, i) => `<circle class="chart-dot" data-tip="${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg" cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
     <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
@@ -292,7 +355,7 @@ function renderWeightProgress(w) {
     ${grid}
     <polyline points="${pts}" fill="none" stroke="#4ade80" stroke-width="2"/>
     <line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>
-    ${series.map((s, i) => `<circle cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="3" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
+    ${series.map((s, i) => `<circle class="chart-dot" data-tip="${escapeHtml(s.date)}: ${s.weightKg} kg" cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">+12w projection</text>
     <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
@@ -307,12 +370,15 @@ function renderExerciseProgress(list) {
     return;
   }
   el.innerHTML = list
-    .map((e) => {
+    .map((e, idx) => {
       const slope = e.slopeKgPerWeek == null ? 'insufficient data' : `${e.slopeKgPerWeek > 0 ? '+' : ''}${e.slopeKgPerWeek} kg/wk${e.r2 != null ? ` (R² ${e.r2})` : ''}`;
       const milestone = e.weeksToNext5kg != null ? `~${e.weeksToNext5kg}w to +5 kg est. 1RM` : '';
       const proj = (e.projection ?? []).map((p) => `<span class="proj-chip">+${p.weeks}w <strong>${p.e1rmKg} kg</strong></span>`).join('');
-      return `<div class="progress-card">
-        <div class="pc-head"><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
+      return `<div class="progress-card" data-idx="${idx}">
+        <div class="pc-head" role="button" tabindex="0" aria-label="Expand history graph">
+          <div><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
+          <span class="chevron">›</span>
+        </div>
         <div class="pc-stats">
           <div class="pc-stat"><span class="pc-label">Est. 1RM now</span><span class="pc-value">${e.currentE1rmKg} kg</span></div>
           <div class="pc-stat"><span class="pc-label">Best ever</span><span class="pc-value">${e.bestE1rmKg} kg</span></div>
@@ -321,9 +387,69 @@ function renderExerciseProgress(list) {
         </div>
         ${proj ? `<div class="pc-proj">${proj}</div>` : ''}
         <div class="pc-goal">${escapeHtml(e.recommendation ?? '')}${milestone ? ` · ${escapeHtml(milestone)}` : ''}</div>
+        <div class="pc-chart chart hidden"></div>
       </div>`;
     })
-    .join('') + '<p class="progress-note">Est. 1RM = mean of Epley (1985), Brzycki (1993) and Lombardi (1989) formulas, valid ≤12 reps (LeSuer et al. 1997, JSCR); individual error can be ±10%. Projections are linear fits of your own history.</p>';
+    .join('');
+  el.querySelectorAll('.progress-card').forEach((card) => {
+    const e = list[Number(card.dataset.idx)];
+    const toggle = () => {
+      const open = card.classList.toggle('open');
+      const chartBox = card.querySelector('.pc-chart');
+      chartBox.classList.toggle('hidden', !open);
+      if (open && !chartBox.dataset.rendered) {
+        renderExerciseChart(chartBox, e);
+        chartBox.dataset.rendered = '1';
+      }
+    };
+    card.querySelector('.pc-head').addEventListener('click', toggle);
+    card.querySelector('.pc-head').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        toggle();
+      }
+    });
+  });
+}
+
+function renderExerciseChart(el, e) {
+  const series = (e.series || []).filter((s) => s.e1rmKg != null);
+  if (series.length < 2) {
+    el.innerHTML = emptyState('Not enough sessions yet to chart this exercise.');
+    return;
+  }
+  const W = 720, H = 210, PL = 48, PR = 12, PT = 14, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t = (s) => new Date(s.date + 'T00:00:00Z').getTime() / 86400000;
+  const t0 = t(series[0]);
+  const tLast = t(series[series.length - 1]);
+  const span = Math.max(1, tLast - t0 + 84);
+  const values = series.map((s) => s.e1rmKg);
+  const min = Math.min(...values) - 1;
+  const max = Math.max(...values) + 1;
+  const sx = (i) => PL + ((t(series[i]) - t0) / span) * iw;
+  const sy = (v) => PT + ih - ((v - min) / (max - min)) * ih;
+  const pts = series.map((s, i) => `${sx(i).toFixed(1)},${sy(s.e1rmKg).toFixed(1)}`).join(' ');
+  const lastX = sx(series.length - 1), lastY = sy(series[series.length - 1].e1rmKg);
+  const projEndX = PL + iw;
+  const projEndY = e.slopeKgPerWeek != null ? lastY - ((e.slopeKgPerWeek / 7) * 84) / (max - min) * ih : lastY;
+  const grid = [0, 0.5, 1]
+    .map((k) => {
+      const y = PT + ih - k * ih;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(min + k * (max - min)).toFixed(1)}</text>`;
+    })
+    .join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    ${grid}
+    <polyline points="${pts}" fill="none" stroke="#7c9bff" stroke-width="2"/>
+    ${e.slopeKgPerWeek != null ? `<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>` : ''}
+    ${series.map((s, i) => `<circle class="chart-dot" data-tip="${escapeHtml(s.date)}: est. 1RM ${s.e1rmKg} kg" cx="${sx(i).toFixed(1)}" cy="${sy(s.e1rmKg).toFixed(1)}" r="4" fill="#7c9bff"><title>${escapeHtml(s.date)}: est. 1RM ${s.e1rmKg} kg</title></circle>`).join('')}
+    <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">${escapeHtml(series[series.length - 1].date)} +12w</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Est. 1RM (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Date</text>
+  </svg>`;
 }
 
 async function loadProgress() {
@@ -361,6 +487,7 @@ function renderAll(overview, measurements) {
   renderStats(overview);
   renderVolumeChart(overview.monthly);
   renderTopExercises(overview.topExercises);
+  loadRecent();
   if (measurements) renderMeasurements(measurements);
   loadWorkouts();
   loadProgress();

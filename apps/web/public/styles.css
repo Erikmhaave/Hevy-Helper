@@ -173,7 +173,7 @@ body {
   flex-wrap: wrap;
   min-width: 0;
 }
-.topbar-right .btn, .topbar-right .user-chip { height: 34px; }
+.topbar-right .btn { height: 34px; }
 .sync-status {
   font-size: 12px;
   color: var(--text-dim);
@@ -183,25 +183,38 @@ body {
   white-space: nowrap;
 }
 
-.user-chip {
-  display: inline-flex;
-  align-items: center;
+.avatar { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
+
+.sidebar { display: flex; flex-direction: column; }
+.sidebar .nav { flex: 1; }
+.sidebar-foot {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  font-size: 13.5px;
-  color: var(--text-dim);
-  padding: 0 12px 0 3px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.profile-chip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 5px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
-  max-width: 220px;
-  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
 }
-.user-chip span {
+.profile-chip span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
+.btn-block { width: 100%; }
+.card-link { font-size: 12.5px; color: var(--accent); text-decoration: none; white-space: nowrap; }
+.card-link:hover { text-decoration: underline; }
 
 /* ---------- Layout ---------- */
 
@@ -354,6 +367,27 @@ body {
 .exercise-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
 @media (min-width: 700px) { .exercise-grid { grid-template-columns: 1fr 1fr; } }
 .exercise-grid .exercise-row { height: 100%; }
+.exercise-row-col { flex-direction: column; align-items: flex-start; gap: 3px; }
+.exercise-row-col .ex-meta { text-align: left; }
+
+.recent-list { display: flex; flex-direction: column; gap: 8px; }
+.recent-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s;
+}
+.recent-item:hover { border-color: var(--border-strong); }
+.recent-title { font-weight: 600; font-size: 13.5px; flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-meta { color: var(--text-dim); font-size: 12.5px; white-space: nowrap; }
+.recent-date { color: var(--text-dim); font-size: 12.5px; white-space: nowrap; }
 
 .progress-card {
   background: var(--surface-inset);
@@ -387,6 +421,10 @@ body {
 }
 .proj-chip strong { color: var(--amber); font-weight: 600; }
 .pc-goal { margin-top: 9px; font-size: 12px; color: var(--text-dim); line-height: 1.55; }
+.pc-head { cursor: pointer; user-select: none; }
+.pc-head .chevron { font-size: 15px; transition: transform 0.15s; }
+.progress-card.open .pc-head .chevron { transform: rotate(90deg); }
+.pc-chart { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px; }
 
 /* ---------- Workout history ---------- */
 
@@ -465,6 +503,36 @@ body {
   border-radius: 4px;
   padding: 1px 5px;
 }
+.rpe-bar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 76px;
+  height: 14px;
+  background: var(--surface-hover);
+  border-radius: 999px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.rpe-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; }
+.rpe-num { position: relative; font-size: 10px; font-weight: 700; color: var(--text); padding-right: 7px; }
+
+#chart-tip {
+  position: fixed;
+  z-index: 200;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+  color: var(--text);
+  box-shadow: var(--shadow);
+  white-space: nowrap;
+}
+.chart-dot { cursor: pointer; }
+.chart-dot:hover { stroke: #fff; stroke-width: 1.5; }
 
 .pager {
   display: flex;
@@ -616,6 +684,10 @@ select.input option { background: var(--surface); color: var(--text); }
   }
   .nav { flex-direction: row; overflow-x: auto; gap: 4px; }
   .nav-item { width: auto; }
+  .sidebar { flex-direction: row; align-items: center; gap: 10px; }
+  .sidebar .nav { flex: 1; }
+  .sidebar-foot { flex-direction: row; align-items: center; border-top: none; padding-top: 0; }
+  .profile-chip { max-width: 150px; }
 }
 
 @media (max-width: 640px) {

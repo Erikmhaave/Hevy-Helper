@@ -26,23 +26,25 @@
       <div class="topbar-right">
         <div class="sync-status" id="sync-status"></div>
         <button class="btn" id="sync-btn">⟳ Sync</button>
-        <div class="user-chip">
-          <img id="avatar" class="avatar hidden" alt="" />
-          <span id="username"></span>
-        </div>
-        <a class="btn btn-ghost" href="/auth/logout">Log out</a>
       </div>
     </header>
 
     <div class="shell">
       <aside class="sidebar">
         <nav class="nav" aria-label="Main navigation">
-          <button class="nav-item active" data-page="home"><span class="nav-icon">⌂</span>Home</button>
+          <button class="nav-item active" data-page="home"><span class="nav-icon">🏠</span>Home</button>
           <button class="nav-item" data-page="history"><span class="nav-icon">🗓️</span>History</button>
           <button class="nav-item" data-page="measurements"><span class="nav-icon">⚖️</span>Measurements</button>
           <button class="nav-item" data-page="progress"><span class="nav-icon">📈</span>Progress</button>
           <button class="nav-item" data-page="ai"><span class="nav-icon">✦</span>AI Coach</button>
         </nav>
+        <div class="sidebar-foot">
+          <div class="profile-chip" title="Your Hevy profile">
+            <img id="avatar" class="avatar hidden" alt="" />
+            <span id="username"></span>
+          </div>
+          <a class="btn btn-ghost btn-block" href="/auth/logout">Log out</a>
+        </div>
       </aside>
 
       <main class="container">
@@ -55,12 +57,20 @@
           </section>
 
           <section class="card">
-            <h2>Top exercises</h2>
-            <div id="top-exercises" class="exercise-list exercise-grid"><div class="skeleton sk-120"></div></div>
+            <div class="card-header">
+              <h2>Recent workouts</h2>
+              <a class="card-link" href="#history">View all →</a>
+            </div>
+            <div id="recent-workouts" class="recent-list"><div class="skeleton sk-120"></div></div>
           </section>
         </section>
 
         <section class="page hidden" id="page-history">
+          <section class="card">
+            <h2>Top exercises</h2>
+            <div id="top-exercises" class="exercise-list exercise-grid"><div class="skeleton sk-120"></div></div>
+          </section>
+
           <section class="card">
             <div class="card-header">
               <h2>Workout history</h2>
@@ -81,22 +91,21 @@
             <div id="measurements" class="measurements"></div>
             <div id="weight-chart" class="chart"></div>
           </section>
+
+          <section class="card">
+            <h2>Body weight progress</h2>
+            <div id="weight-progress" class="measurements measure-grid"></div>
+            <div id="weight-progress-chart" class="chart"></div>
+          </section>
         </section>
 
         <section class="page hidden" id="page-progress">
           <section class="card">
-            <h2>Progress analysis</h2>
-            <div class="grid-2">
-              <div>
-                <h3 class="subhead">Body weight</h3>
-                <div id="weight-progress" class="measurements measure-grid"></div>
-                <div id="weight-progress-chart" class="chart"></div>
-              </div>
-              <div>
-                <h3 class="subhead">Exercises (est. 1RM)</h3>
-                <div id="exercise-progress" class="exercise-list"></div>
-              </div>
+            <div class="card-header">
+              <h2>Exercise progress (est. 1RM)</h2>
+              <span class="fineprint">Click a card to expand its history graph</span>
             </div>
+            <div id="exercise-progress" class="exercise-list"></div>
           </section>
         </section>
 
@@ -108,12 +117,9 @@
               <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
               <select id="mistral-model" class="input input-narrow" aria-label="Model">
                 <option value="mistral-large-latest">Mistral Large 4 · mistral-large-latest</option>
-                <option value="mistral-medium-latest">Mistral Medium · mistral-medium-latest</option>
-                <option value="mistral-small-latest" selected>Mistral Small · mistral-small-latest</option>
-                <option value="ministral-14b-latest">Ministral 14B · ministral-14b-latest</option>
+                <option value="mistral-small-latest" selected>Mistral Small 4 · mistral-small-latest</option>
                 <option value="deepseek-v4-1-flash-1017">DeepSeek V4.1 Flash · deepseek-v4-1-flash-1017</option>
                 <option value="zai-glm-5-4">Z.ai GLM 5.4 · zai-glm-5-4</option>
-                <option value="zai-glm-5-3-flash">Z.ai GLM 5.3 Flash · zai-glm-5-3-flash</option>
               </select>
             </div>
             <textarea id="ai-prompt" class="input textarea" rows="3" placeholder="Ask about your progress… e.g. “Am I progressing on bench press? Where am I plateauing?”"></textarea>
