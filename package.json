@@ -1,0 +1,9 @@
+{
+  "name": "hevy-helper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal, secure web dashboard for your Hevy account (OAuth login) with Mistral AI analysis.",
+  "scripts": {
+    "start": "npm --prefix apps/web start"
+  }
+}

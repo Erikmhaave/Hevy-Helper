@@ -38,13 +38,13 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
 2. Copy `.env.example` to `.env` and fill in `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET`,
    `HEVY_REDIRECT_URI`, and a random `SESSION_SECRET`
    (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
-3. Run:
+3. Run (from the repo root — the root `package.json` delegates to `apps/web`):
 
    ```bash
    npm start
    ```
 
-   (No dependencies to install — Node.js ≥ 20 standard library only.)
+   (No dependencies to install — Node.js ≥ 20 standard library only. You can also `cd apps/web && npm start`.)
 
 4. Open <http://localhost:3000>, click **Connect with Hevy**, approve the read-only scopes,
    then press **Sync**.
