@@ -114,12 +114,15 @@
           <section class="card ai-card">
             <div class="card-header">
               <h2>✦ AI Coach <span class="badge">Mistral</span></h2>
-              <select id="mistral-model" class="input input-narrow" aria-label="Model">
-                <option value="mistral-large-latest">Mistral Large 4 · mistral-large-latest</option>
-                <option value="mistral-small-latest" selected>Mistral Small 4 · mistral-small-latest</option>
-                <option value="deepseek-v4-1-flash-1017">DeepSeek V4.1 Flash · deepseek-v4-1-flash-1017</option>
-                <option value="zai-glm-5-4">Z.ai GLM 5.4 · zai-glm-5-4</option>
-              </select>
+              <div class="ai-header-controls">
+                <button class="btn btn-ghost" id="new-chat-btn" title="Start a new conversation">＋ New chat</button>
+                <select id="mistral-model" class="input input-narrow" aria-label="Model">
+                  <option value="mistral-large-latest">Mistral Large 4 · mistral-large-latest</option>
+                  <option value="mistral-small-latest" selected>Mistral Small 4 · mistral-small-latest</option>
+                  <option value="deepseek-v4-1-flash-1017">DeepSeek V4.1 Flash · deepseek-v4-1-flash-1017</option>
+                  <option value="zai-glm-5-4">Z.ai GLM 5.4 · zai-glm-5-4</option>
+                </select>
+              </div>
             </div>
             <details class="ai-key-details">
               <summary>API key</summary>

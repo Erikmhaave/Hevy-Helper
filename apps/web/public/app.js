@@ -9,8 +9,7 @@ function showToast(msg, kind = 'info') {
   el.textContent = msg;
   region.appendChild(el);
   setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transition = 'opacity 0.3s';
+    el.classList.add('out');
     setTimeout(() => el.remove(), 320);
   }, 4200);
 }
@@ -204,10 +203,8 @@ async function loadWorkouts() {
 
 function rpeCell(rpe) {
   if (rpe == null || rpe === '') return '—';
-  const v = Math.min(10, Math.max(6, Number(rpe) || 6));
-  const hue = Math.round(120 - ((v - 6) / 4) * 120);
-  const pct = Math.round(((v - 6) / 4) * 100);
-  return `<div class="rpe-bar" title="RPE ${v}"><div class="rpe-fill" style="width:${pct}%;background-color:hsl(${hue}, 72%, 45%);background-image:linear-gradient(90deg, hsl(${hue}, 72%, 38%), hsl(${hue}, 72%, 52%))"></div><span class="rpe-num">${v}</span></div>`;
+  const v = Math.min(10, Math.max(6, Math.round(Number(rpe) || 6)));
+  return `<div class="rpe-bar rpe-${v}" title="RPE ${v}"><div class="rpe-fill"></div><span class="rpe-num">${v}</span></div>`;
 }
 
 function renderWorkoutDetail(w) {
@@ -487,7 +484,7 @@ function appendChatMsg(role, content) {
   const log = $('chat-log');
   const el = document.createElement('div');
   el.className = `msg ${role}`;
-  if (role === 'assistant') el.innerHTML = content ? renderMarkdown(content) : '<span class="spinner"></span>';
+  if (role === 'assistant') el.innerHTML = content ? renderMarkdown(content) : '<span class="thinking">Thinking…</span>';
   else el.textContent = content;
   log.appendChild(el);
   log.scrollTop = log.scrollHeight;
@@ -540,7 +537,8 @@ async function sendChat() {
           try {
             const chunk = JSON.parse(data);
             if (chunk.error) throw new Error(chunk.error);
-            if (chunk.delta) {
+            if (typeof chunk.delta === 'string' && chunk.delta) {
+              if (full === '' && bubble.querySelector('.thinking')) bubble.textContent = '';
               full += chunk.delta;
               bubble.textContent = full;
               $('chat-log').scrollTop = $('chat-log').scrollHeight;
@@ -596,6 +594,12 @@ async function init() {
 
   $('sync-btn').addEventListener('click', sync);
   $('analyze-btn').addEventListener('click', sendChat);
+  $('new-chat-btn').addEventListener('click', () => {
+    chatHistory.length = 0;
+    $('chat-log').innerHTML = '';
+    setAiStatus('');
+    $('ai-prompt').focus();
+  });
   $('ai-prompt').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
