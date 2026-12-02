@@ -242,8 +242,8 @@ function renderExerciseProgress(list) {
       const proj = (e.projection ?? []).map((p) => `+${p.weeks}w: ${p.e1rmKg} kg`).join(' · ');
       const slope = e.slopeKgPerWeek == null ? 'insufficient data' : `${e.slopeKgPerWeek > 0 ? '+' : ''}${e.slopeKgPerWeek} kg/week (R² ${e.r2})`;
       const milestone = e.weeksToNext5kg != null ? `~${e.weeksToNext5kg} weeks to +5 kg est. 1RM at current rate` : 'not enough trend yet';
-      return `<div class="exercise-row" style="flex-direction:column;align-items:stretch;gap:6px">
-        <div style="display:flex;justify-content:space-between"><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
+      return `<div class="exercise-row exercise-row-stacked">
+        <div class="exercise-row-meta"><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
         <div class="ex-meta">est. 1RM now <strong>${e.currentE1rmKg} kg</strong> (best ever ${e.bestE1rmKg} kg) · best set ${e.bestSet ? `${escapeHtml(e.bestSet.weightKg)} kg × ${escapeHtml(e.bestSet.reps)}` : '—'}</div>
         <div class="ex-meta">rate: ${escapeHtml(slope)} · ${escapeHtml(milestone)}</div>
         <div class="ex-meta">projection: ${escapeHtml(proj || '—')}</div>
