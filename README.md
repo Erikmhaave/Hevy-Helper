@@ -8,9 +8,10 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
 
 ## Features
 
-- **OAuth login** — authorization-code flow against `https://hevy.com/oauth/authorize`, token
-  exchange and refresh on the server (`https://hevy.com/api/token`). Read-only scopes only:
-  `read-workout`, `read-routine`, `read-exercise`, `read-body-measurement`, `read-profile`.
+- **OAuth login** — authorization-code flow exactly as documented: `https://hevy.com/oauth/authorize?client_id=…&redirect_uri=…&state=…`
+  (no `scope` parameter — scopes are chosen when you create the OAuth app; set them to the
+  read-only ones: `read-workout`, `read-routine`, `read-exercise`, `read-body-measurement`, `read-profile`).
+  Token exchange and refresh happen on the server at `POST https://hevy.com/api/token`.
 - **Smart syncing** — reads `GET /v1/workouts/count` first; only does a full paged fetch
   (`GET /v1/workouts`, `pageSize=10`, 4 requests in parallel) when the count changed, otherwise
   applies incremental updates via `GET /v1/workouts/events?since=…`. Results are cached on disk,
@@ -47,22 +48,6 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
 
 4. Open <http://localhost:3000>, click **Connect with Hevy**, approve the read-only scopes,
    then press **Sync**.
-
-## Deploy to Mistral Studio (Mistral App)
-
-The repo is structured as a Mistral App (`mistral.json`, single `web` module, Node runtime,
-`deploy/docker/Dockerfile.web`).
-
-1. Install the [Mistral GitHub App](https://github.com/apps/mistralai) on this repository, and
-   connect GitHub to your Mistral account.
-2. In the Hevy OAuth app at <https://developers.hevy.com/apps>, add the deployed app URL
-   (`https://<app-url>/oauth/callback`) as a redirect URI.
-3. From this directory: `mistral login`, then `mistral deploy` (push first — deploy builds the
-   pushed commit).
-4. In Studio, open the app's **Secrets** tab and set: `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET`,
-   `HEVY_REDIRECT_URI` (the deployed URL + `/oauth/callback`), `SESSION_SECRET`, and optionally
-   `MISTRAL_MODEL`. Never commit these.
-5. Open the printed app URL, click **Connect with Hevy**, and sync.
 
 ## API used
 

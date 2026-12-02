@@ -2,7 +2,7 @@ const API_BASE = 'https://api.hevyapp.com/v1';
 const TOKEN_URL = 'https://hevy.com/api/token';
 const AUTHORIZE_URL = 'https://hevy.com/oauth/authorize';
 
-export const SCOPES = ['read-workout', 'read-routine', 'read-exercise', 'read-body-measurement', 'read-profile'].join(' ');
+const REQUEST_TIMEOUT_MS = 30_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -11,8 +11,17 @@ export function authorizeUrl(clientId, redirectUri, state) {
   url.searchParams.set('client_id', clientId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
-  url.searchParams.set('scope', SCOPES);
   return url.toString();
+}
+
+async function fetchWithTimeout(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function postToken(params, clientId, clientSecret) {
@@ -21,7 +30,7 @@ async function postToken(params, clientId, clientSecret) {
     client_id: clientId,
     client_secret: clientSecret,
   });
-  const res = await fetch(TOKEN_URL, {
+  const res = await fetchWithTimeout(TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
@@ -89,7 +98,7 @@ export class HevyClient {
         if (v !== undefined && v !== null) url.searchParams.set(k, v);
       }
     }
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -128,8 +137,15 @@ export class HevyClient {
     return this.request('/workouts/count');
   }
 
-  getWorkoutEvents(since) {
-    return this.request('/workouts/events', { query: { since } });
+  async getWorkoutEvents(since, { pageSize = 10 } = {}) {
+    const first = await this.request('/workouts/events', { query: { page: 1, pageSize, since } });
+    const pageCount = first.page_count ?? 1;
+    const events = [...(first.events ?? [])];
+    for (let page = 2; page <= pageCount; page++) {
+      const res = await this.request('/workouts/events', { query: { page, pageSize, since } });
+      events.push(...(res.events ?? []));
+    }
+    return events;
   }
 
   getWorkout(id) {

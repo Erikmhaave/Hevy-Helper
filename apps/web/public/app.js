@@ -65,8 +65,8 @@ function renderVolumeChart(monthly) {
       const x = PAD + i * bw + bw * 0.15;
       const y = H - PAD - h;
       const w = bw * 0.7;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#6e8bff"><title>${d.month}: ${fmtInt(d.volumeKg)} kg, ${d.workouts} workouts</title></rect>
-        <text x="${(x + w / 2).toFixed(1)}" y="${H - 10}" font-size="10" fill="#9aa4b2" text-anchor="middle">${d.month.slice(5)}</text>`;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#6e8bff"><title>${escapeHtml(d.month)}: ${fmtInt(d.volumeKg)} kg, ${d.workouts} workouts</title></rect>
+        <text x="${(x + w / 2).toFixed(1)}" y="${H - 10}" font-size="10" fill="#9aa4b2" text-anchor="middle">${escapeHtml(d.month.slice(5))}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${bars}</svg>`;
@@ -100,7 +100,7 @@ async function loadWorkouts() {
   } else {
     el.innerHTML = data.workouts
       .map(
-        (w) => `<div class="workout-item" data-id="${w.id}">
+        (w) => `<div class="workout-item" data-id="${escapeHtml(w.id)}">
         <div class="workout-head">
           <span class="workout-title">${escapeHtml(w.title || 'Workout')}</span>
           <span class="workout-summary">${w.stats.sets} sets · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${w.stats.durationMin} min` : ''}</span>
@@ -123,7 +123,7 @@ function renderWorkoutDetail(w) {
   return (w.exercises || [])
     .map((ex) => {
       const sets = (ex.sets || [])
-        .map((s) => `<div class="set-line">${s.type !== 'normal' ? s.type + ' · ' : ''}${s.weight_kg != null ? s.weight_kg + ' kg × ' : ''}${s.reps ?? 0} reps${s.rpe ? ` · RPE ${s.rpe}` : ''}</div>`)
+        .map((s) => `<div class="set-line">${s.type !== 'normal' ? escapeHtml(s.type) + ' · ' : ''}${s.weight_kg != null ? escapeHtml(s.weight_kg) + ' kg × ' : ''}${escapeHtml(s.reps ?? 0)} reps${s.rpe ? ` · RPE ${escapeHtml(s.rpe)}` : ''}</div>`)
         .join('');
       return `<div class="exercise-block"><div class="ex-title">${escapeHtml(ex.title)}</div>${sets}</div>`;
     })
@@ -160,9 +160,9 @@ function renderMeasurements(measurements) {
   const points = series.map((m, i) => `${sx(i).toFixed(1)},${sy(m.weight_kg).toFixed(1)}`).join(' ');
   chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">
     <polyline points="${points}" fill="none" stroke="#4ade80" stroke-width="2"/>
-    ${series.map((m, i) => `<circle cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="3" fill="#4ade80"><title>${m.date}: ${m.weight_kg} kg</title></circle>`).join('')}
-    <text x="${PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2">${series[0].date}</text>
-    <text x="${W - PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2" text-anchor="end">${series[series.length - 1].date}</text>
+    ${series.map((m, i) => `<circle cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="3" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
+    <text x="${PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
   </svg>`;
 }
 
@@ -259,7 +259,7 @@ async function init() {
   try {
     const me = await api('/api/me');
     $('username').textContent = me.username || 'Hevy user';
-    if (me.profilePic) {
+    if (me.profilePic && /^https:\/\//.test(me.profilePic)) {
       $('avatar').src = me.profilePic;
       $('avatar').classList.remove('hidden');
     }

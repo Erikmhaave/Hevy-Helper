@@ -53,11 +53,17 @@ function parseCookies(req) {
   return out;
 }
 
+const SESSION_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+
 function getSession(req) {
   const sid = parseCookies(req)['hh_sid'];
   if (!sid) return null;
   const s = sessions.get(sid);
   if (!s) return null;
+  if (s.createdAt && Date.now() - s.createdAt > SESSION_MAX_AGE_MS) {
+    sessions.delete(sid);
+    return null;
+  }
   return { sid, ...s };
 }
 
@@ -85,11 +91,26 @@ function setCached(session, value) {
   cache.set(cacheKey(session), value);
 }
 
+const isHttps = config.redirectUri.startsWith('https://');
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+  ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
+};
+
+function cookieFlags() {
+  return `HttpOnly; SameSite=Lax; Path=/${isHttps ? '; Secure' : ''}`;
+}
+
 function sendJson(res, status, obj, headers = {}) {
   const body = JSON.stringify(obj);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS,
     ...headers,
   });
   res.end(body);
@@ -130,6 +151,7 @@ async function syncUserData(session) {
 
   let workouts;
   let syncMode = 'incremental';
+  let lastEventSync = existing?.lastEventSync || existing?.syncedAt || null;
   if (!existing || !Array.isArray(existing.workouts) || existing.workouts.length !== remoteCount) {
     syncMode = 'full';
     workouts = await client.getAllWorkouts({ pageSize: 10 });
@@ -137,8 +159,7 @@ async function syncUserData(session) {
     workouts = [...existing.workouts];
     try {
       const events = await client.getWorkoutEvents(eventsSince);
-      const list = Array.isArray(events) ? events : events?.events ?? [];
-      for (const ev of list) {
+      for (const ev of events) {
         const id = ev.workoutId || ev.workout_id || ev.id;
         if (!id) continue;
         const type = ev.type || ev.event_type || '';
@@ -154,6 +175,7 @@ async function syncUserData(session) {
         }
       }
       workouts.sort((a, b) => new Date(b.start_time) - new Date(a.start_time));
+      lastEventSync = new Date().toISOString();
     } catch {}
   }
 
@@ -164,7 +186,7 @@ async function syncUserData(session) {
     workouts,
     measurements,
     syncedAt: now,
-    lastEventSync: now,
+    lastEventSync: lastEventSync ?? now,
     syncMode,
     remoteCount,
   };
@@ -310,7 +332,8 @@ const server = http.createServer(async (req, res) => {
       sessions.set(sid, { tokens: null, state, createdAt: Date.now() });
       res.writeHead(302, {
         Location: authorizeUrl(config.clientId, config.redirectUri, state),
-        'Set-Cookie': `hh_sid=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400`,
+        'Set-Cookie': `hh_sid=${sid}; ${cookieFlags()}; Max-Age=86400`,
+        ...SECURITY_HEADERS,
       });
       return res.end();
     }
@@ -321,7 +344,12 @@ const server = http.createServer(async (req, res) => {
       const state = url.searchParams.get('state');
       const error = url.searchParams.get('error');
       if (error) return sendJson(res, 400, { error: `Hevy login failed: ${error}` });
-      if (!session || !session.state || session.state !== state) {
+      const stateOk =
+        session?.state &&
+        state &&
+        session.state.length === state.length &&
+        crypto.timingSafeEqual(Buffer.from(session.state), Buffer.from(state));
+      if (!stateOk) {
         return sendJson(res, 400, { error: 'Invalid OAuth state — please try logging in again' });
       }
       if (!code) return sendJson(res, 400, { error: 'Missing authorization code' });
@@ -336,7 +364,7 @@ const server = http.createServer(async (req, res) => {
       };
       delete session.state;
       sessions.set(session.sid, session);
-      res.writeHead(302, { Location: '/' });
+      res.writeHead(302, { Location: '/', ...SECURITY_HEADERS });
       return res.end();
     }
 
@@ -345,7 +373,8 @@ const server = http.createServer(async (req, res) => {
       if (session) sessions.delete(session.sid);
       res.writeHead(302, {
         Location: '/',
-        'Set-Cookie': 'hh_sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
+        'Set-Cookie': `hh_sid=; ${cookieFlags()}; Max-Age=0`,
+        ...SECURITY_HEADERS,
       });
       return res.end();
     }
@@ -372,23 +401,29 @@ const server = http.createServer(async (req, res) => {
     fs.readFile(resolved, (err, content) => {
       if (err) {
         if (!authed) {
-          res.writeHead(302, { Location: '/' });
+          res.writeHead(302, { Location: '/', ...SECURITY_HEADERS });
           return res.end();
         }
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.writeHead(404, { 'Content-Type': 'text/plain', ...SECURITY_HEADERS });
         return res.end('Not found');
       }
       res.writeHead(200, {
         'Content-Type': MIME[path.extname(resolved)] || 'application/octet-stream',
         'Cache-Control': 'no-cache',
+        ...SECURITY_HEADERS,
       });
       res.end(content);
     });
   } catch (err) {
-    sendJson(res, 500, { error: err.message || 'Internal error' });
+    console.error(err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'Internal error' });
+    } else {
+      res.end();
+    }
   }
 });
 
-server.listen(config.port, process.env.HOST || '127.0.0.1', () => {
-  console.log(`Hevy Helper running at http://${process.env.HOST || 'localhost'}:${config.port}`);
+server.listen(config.port, '127.0.0.1', () => {
+  console.log(`Hevy Helper running at http://localhost:${config.port}`);
 });
