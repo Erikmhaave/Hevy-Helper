@@ -346,6 +346,11 @@ function setAiStatus(msg) {
 }
 
 async function init() {
+  const authError = new URLSearchParams(location.search).get('auth_error');
+  if (authError) {
+    showToast(authError, 'error');
+    history.replaceState(null, '', '/');
+  }
   $('mistral-key').value = localStorage.getItem('hh_mistral_key') || '';
   $('mistral-model').value = localStorage.getItem('hh_mistral_model') || '';
 

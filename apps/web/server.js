@@ -338,7 +338,11 @@ const server = http.createServer(async (req, res) => {
   try {
     if (pathName === '/auth/login') {
       if (!config.clientId || !config.clientSecret) {
-        return sendJson(res, 500, { error: 'HEVY_CLIENT_ID / HEVY_CLIENT_SECRET not configured. See .env.example' });
+        res.writeHead(302, {
+          Location: `/?auth_error=${encodeURIComponent('HEVY_CLIENT_ID / HEVY_CLIENT_SECRET not configured in .env')}`,
+          ...SECURITY_HEADERS,
+        });
+        return res.end();
       }
       const state = crypto.randomBytes(24).toString('hex');
       const sid = crypto.randomUUID();
@@ -356,17 +360,43 @@ const server = http.createServer(async (req, res) => {
       const code = url.searchParams.get('code');
       const state = url.searchParams.get('state');
       const error = url.searchParams.get('error');
-      if (error) return sendJson(res, 400, { error: `Hevy login failed: ${error}` });
+      if (error) {
+        res.writeHead(302, {
+          Location: `/?auth_error=${encodeURIComponent(`Hevy login failed: ${error}`)}`,
+          ...SECURITY_HEADERS,
+        });
+        return res.end();
+      }
       const stateOk =
         session?.state &&
         state &&
         session.state.length === state.length &&
         crypto.timingSafeEqual(Buffer.from(session.state), Buffer.from(state));
       if (!stateOk) {
-        return sendJson(res, 400, { error: 'Invalid OAuth state — please try logging in again' });
+        res.writeHead(302, {
+          Location: `/?auth_error=${encodeURIComponent('Invalid OAuth state — try logging in again')}`,
+          ...SECURITY_HEADERS,
+        });
+        return res.end();
       }
-      if (!code) return sendJson(res, 400, { error: 'Missing authorization code' });
-      const tokens = await exchangeCode(code, config.clientId, config.clientSecret);
+      if (!code) {
+        res.writeHead(302, {
+          Location: `/?auth_error=${encodeURIComponent('Missing authorization code from Hevy')}`,
+          ...SECURITY_HEADERS,
+        });
+        return res.end();
+      }
+      let tokens;
+      try {
+        tokens = await exchangeCode(code, config.clientId, config.clientSecret);
+      } catch (err) {
+        console.error(err);
+        res.writeHead(302, {
+          Location: `/?auth_error=${encodeURIComponent('Token exchange with Hevy failed — check HEVY_CLIENT_ID/HEVY_CLIENT_SECRET/HEVY_REDIRECT_URI in .env')}`,
+          ...SECURITY_HEADERS,
+        });
+        return res.end();
+      }
       session.tokens = {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
