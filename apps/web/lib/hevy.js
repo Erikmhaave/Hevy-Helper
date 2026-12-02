@@ -50,11 +50,12 @@ export function refreshTokens(refreshToken, clientId, clientSecret) {
 }
 
 export class HevyClient {
-  constructor(getTokens, saveTokens, clientId, clientSecret) {
+  constructor(getTokens, saveTokens, clientId, clientSecret, onAuthFailure) {
     this.getTokens = getTokens;
     this.saveTokens = saveTokens;
     this.clientId = clientId;
     this.clientSecret = clientSecret;
+    this.onAuthFailure = onAuthFailure;
     this.refreshing = null;
   }
 
@@ -73,6 +74,10 @@ export class HevyClient {
           };
           this.saveTokens(merged);
           return merged.access_token;
+        })
+        .catch((err) => {
+          this.onAuthFailure?.();
+          throw err;
         })
         .finally(() => {
           this.refreshing = null;

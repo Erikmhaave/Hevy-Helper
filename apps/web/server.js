@@ -76,6 +76,7 @@ function makeClient(session) {
     },
     config.clientId,
     config.clientSecret,
+    () => sessions.delete(session.sid),
   );
 }
 
@@ -123,7 +124,9 @@ function readBody(req, limit = 512 * 1024) {
     req.on('data', (c) => {
       size += c.length;
       if (size > limit) {
-        reject(new Error('Body too large'));
+        const err = new Error('Body too large');
+        err.statusCode = 413;
+        reject(err);
         req.destroy();
         return;
       }
@@ -133,7 +136,9 @@ function readBody(req, limit = 512 * 1024) {
       try {
         resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
       } catch {
-        reject(new Error('Invalid JSON body'));
+        const err = new Error('Invalid JSON body');
+        err.statusCode = 400;
+        reject(err);
       }
     });
     req.on('error', reject);
@@ -237,8 +242,7 @@ async function handleAnalyze(req, res, session) {
       signal: controller.signal,
     });
     if (!resM.ok) {
-      const errText = await resM.text().catch(() => '');
-      return sendJson(res, 502, { error: `Mistral request failed (${resM.status}): ${errText.slice(0, 200)}` });
+      return sendJson(res, 502, { error: `Mistral request failed (HTTP ${resM.status})` });
     }
     const json = await resM.json();
     const answer = json.choices?.[0]?.message?.content ?? '';
@@ -257,7 +261,6 @@ const routes = {
       loggedIn: true,
       username: session.tokens?.username ?? null,
       profilePic: session.tokens?.profile_pic ?? null,
-      userId: session.tokens?.user_id ?? null,
     });
   },
 
@@ -417,7 +420,8 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     console.error(err);
     if (!res.headersSent) {
-      sendJson(res, 500, { error: 'Internal error' });
+      const status = err.statusCode || 500;
+      sendJson(res, status, { error: status === 500 ? 'Internal error' : err.message });
     } else {
       res.end();
     }
