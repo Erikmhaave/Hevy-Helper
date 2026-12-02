@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { authorizeUrl, exchangeCode, HevyClient } from './lib/hevy.js';
 import { SecureFileStore, JsonCache } from './lib/store.js';
 import { computeOverview, buildAiContext, workoutStats } from './lib/analytics.js';
+import { computeProgress } from './lib/progress.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -211,7 +212,10 @@ async function handleAnalyze(req, res, session) {
   if (!cached) return sendJson(res, 409, { error: 'Sync your Hevy data first' });
 
   const overview = computeOverview(cached.workouts);
-  const context = buildAiContext(cached.workouts, cached.measurements, overview);
+  const context = {
+    ...buildAiContext(cached.workouts, cached.measurements, overview),
+    progress: computeProgress(cached.workouts, cached.measurements),
+  };
 
   const system = [
     'You are Hevy Helper, a concise strength-training coach.',
@@ -318,6 +322,12 @@ const routes = {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     sendJson(res, 200, { topExercises: computeOverview(cached.workouts).topExercises });
+  },
+
+  'GET /api/progress': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    sendJson(res, 200, computeProgress(cached.workouts, cached.measurements));
   },
 };
 

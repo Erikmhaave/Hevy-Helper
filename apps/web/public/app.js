@@ -166,6 +166,78 @@ function renderMeasurements(measurements) {
   </svg>`;
 }
 
+function renderWeightProgress(w) {
+  const box = $('weight-progress');
+  if (!w || w.entries < 2) {
+    box.innerHTML = '<p class="fineprint">Log at least two body-weight entries to see the trend.</p>';
+    $('weight-progress-chart').innerHTML = '';
+    return;
+  }
+  const delta = w.calorieDeltaPerDay;
+  const label = w.classification === 'deficit' ? 'deficit' : w.classification === 'surplus' ? 'surplus' : 'maintenance';
+  const sign = delta > 0 ? '+' : '';
+  const chips = [
+    `<div class="measure-chip"><div class="m-label">Trend</div><div class="m-value">${w.trend.slopeKgPerWeek > 0 ? '+' : ''}${w.trend.slopeKgPerWeek} kg/week</div></div>`,
+    `<div class="measure-chip"><div class="m-label">Total change</div><div class="m-value">${w.trend.changeKg > 0 ? '+' : ''}${w.trend.changeKg} kg / ${w.trend.spanDays}d</div></div>`,
+    `<div class="measure-chip"><div class="m-label">Energy balance</div><div class="m-value">${sign}${delta} kcal/day ${label}</div></div>`,
+    ...(w.projection ?? []).map((p) => `<div class="measure-chip"><div class="m-label">Projected +${p.weeks}w</div><div class="m-value">${p.weightKg} kg</div></div>`),
+  ];
+  box.innerHTML = chips.join('') + '<p class="progress-note">Energy equivalent ≈ 7,700 kcal per kg of body-weight change (Wishnofsky 1958; dynamic models, Hall et al. 2011, show short-term change is mostly water/glycogen). Projection is a linear fit of your logged weights — an estimate, not a guarantee.</p>';
+
+  const series = w.series;
+  const chart = $('weight-progress-chart');
+  const W = 520, H = 180, PAD = 30;
+  const values = series.map((s) => s.weightKg);
+  const min = Math.min(...values) - 1;
+  const max = Math.max(...values) + 1;
+  const x0 = series.length - 1;
+  const sx = (i) => PAD + (i / Math.max(1, x0 + 12)) * (W - PAD * 2);
+  const sy = (v) => H - PAD - ((v - min) / (max - min)) * (H - PAD * 2);
+  const pts = series.map((s, i) => `${sx(i).toFixed(1)},${sy(s.weightKg).toFixed(1)}`).join(' ');
+  const lastX = sx(series.length - 1), lastY = sy(series[series.length - 1].weightKg);
+  const projEndX = sx(x0 + 12);
+  const projEndY = lastY - ((w.trend.slopeKgPerWeek / 7) * 12) / (max - min) * (H - PAD * 2);
+  chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">
+    <polyline points="${pts}" fill="none" stroke="#4ade80" stroke-width="2"/>
+    <line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>
+    ${series.map((s, i) => `<circle cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="3" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
+    <text x="${PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PAD}" y="${H - 8}" font-size="10" fill="#fbbf24" text-anchor="end">+12w projection</text>
+  </svg>`;
+}
+
+function renderExerciseProgress(list) {
+  const el = $('exercise-progress');
+  if (!list?.length) {
+    el.innerHTML = '<p class="fineprint">No exercise data yet.</p>';
+    return;
+  }
+  el.innerHTML = list
+    .map((e) => {
+      const proj = (e.projection ?? []).map((p) => `+${p.weeks}w: ${p.e1rmKg} kg`).join(' · ');
+      const slope = e.slopeKgPerWeek == null ? 'insufficient data' : `${e.slopeKgPerWeek > 0 ? '+' : ''}${e.slopeKgPerWeek} kg/week (R² ${e.r2})`;
+      const milestone = e.weeksToNext5kg != null ? `~${e.weeksToNext5kg} weeks to +5 kg est. 1RM at current rate` : 'not enough trend yet';
+      return `<div class="exercise-row" style="flex-direction:column;align-items:stretch;gap:6px">
+        <div style="display:flex;justify-content:space-between"><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
+        <div class="ex-meta">est. 1RM now <strong>${e.currentE1rmKg} kg</strong> (best ever ${e.bestE1rmKg} kg) · best set ${e.bestSet ? `${escapeHtml(e.bestSet.weightKg)} kg × ${escapeHtml(e.bestSet.reps)}` : '—'}</div>
+        <div class="ex-meta">rate: ${escapeHtml(slope)} · ${escapeHtml(milestone)}</div>
+        <div class="ex-meta">projection: ${escapeHtml(proj || '—')}</div>
+        <div class="ex-meta">${escapeHtml(e.recommendation ?? '')}</div>
+      </div>`;
+    })
+    .join('') + '<p class="progress-note">Est. 1RM = mean of Epley (1985), Brzycki (1993) and Lombardi (1989) formulas, valid ≤12 reps (LeSuer et al. 1997, JSCR); individual error can be ±10%. Projections are linear fits of your own history.</p>';
+}
+
+async function loadProgress() {
+  try {
+    const p = await api('/api/progress');
+    renderWeightProgress(p.weight);
+    renderExerciseProgress(p.exercises);
+  } catch {
+    $('weight-progress').innerHTML = '<p class="fineprint">Sync your data to load progress.</p>';
+  }
+}
+
 async function sync() {
   const btn = $('sync-btn');
   btn.disabled = true;
@@ -175,6 +247,7 @@ async function sync() {
     $('sync-status').textContent = `Synced ${data.syncedAt.slice(0, 19).replace('T', ' ')} (${data.mode}, ${data.workouts} workouts)`;
     state.overview = data.overview;
     renderAll(data.overview, null);
+    loadProgress();
   } catch (err) {
     $('sync-status').textContent = `Sync failed: ${err.message}`;
   } finally {
@@ -188,6 +261,7 @@ function renderAll(overview, measurements) {
   renderTopExercises(overview.topExercises);
   if (measurements) renderMeasurements(measurements);
   loadWorkouts();
+  loadProgress();
 }
 
 function renderMarkdown(md) {

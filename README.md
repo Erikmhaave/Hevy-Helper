@@ -49,6 +49,23 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
 4. Open <http://localhost:3000>, click **Connect with Hevy**, approve the read-only scopes,
    then press **Sync**.
 
+## Progress analysis (research-backed)
+
+The Progress section is computed locally from your cached data (no extra Hevy calls):
+
+- **Body weight:** linear trend (kg/week, R²), total change, energy-balance equivalent of the
+  change (≈ 7,700 kcal per kg of body-weight change — Wishnofsky 1958; note dynamic models,
+  Hall et al. 2011, *Lancet*, show short-term change is largely water/glycogen), and a 4/8/12-week
+  linear projection.
+- **Exercises:** estimated 1RM per session as the mean of the Epley (1985), Brzycki (1993) and
+  Lombardi (1989) formulas (valid ≤ 12 reps; LeSuer et al. 1997, *J. Strength Cond. Res.*), trend of
+  est. 1RM over time, projections, and a double-progression recommendation (add ~2.5 kg when the top
+  set reaches 12 reps).
+
+References: Wishnofsky (1958) *Am J Clin Nutr*; Hall et al. (2011) *Lancet* 378:826–837; Mifflin &
+St Jeor (1990) *Am J Clin Nutr* 51:241–247 (BMR, if you extend it); Frankenfield et al. (2005)
+*J Am Diet Assoc* 105:775–789; LeSuer et al. (1997) *J Strength Cond Res* 11(4); Mayhew et al. (2008).
+
 ## API used
 
 | Purpose | Endpoint |
