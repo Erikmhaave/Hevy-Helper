@@ -18,6 +18,8 @@
     </div>
   </div>
 
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
   <div id="app" class="app hidden">
     <header class="topbar">
       <div class="brand">🏋️ Hevy Helper</div>
@@ -38,20 +40,20 @@
       <div class="grid-2">
         <section class="card">
           <h2>Monthly volume</h2>
-          <div id="volume-chart" class="chart"></div>
+          <div id="volume-chart" class="chart"><div class="skeleton" style="height:180px"></div></div>
         </section>
         <section class="card">
           <h2>Top exercises</h2>
-          <div id="top-exercises" class="exercise-list"></div>
+          <div id="top-exercises" class="exercise-list"><div class="skeleton" style="height:120px"></div></div>
         </section>
       </div>
 
       <section class="card">
         <div class="card-header">
           <h2>Workout history</h2>
-          <input type="search" id="search" class="input" placeholder="Search title or exercise…" />
+          <input type="search" id="search" class="input" style="max-width:280px" placeholder="Search title or exercise…" aria-label="Search workouts" />
         </div>
-        <div id="workout-list" class="workout-list"></div>
+        <div id="workout-list" class="workout-list"><div class="skeleton" style="height:200px"></div></div>
         <div class="pager">
           <button class="btn" id="prev-page">← Prev</button>
           <span id="page-info"></span>
@@ -97,6 +99,7 @@
     </main>
   </div>
 
+  <footer class="footer-note">Hevy Helper · local-first · read-only Hevy OAuth · data cached on this device</footer>
   <script src="/app.js"></script>
 </body>
 </html>

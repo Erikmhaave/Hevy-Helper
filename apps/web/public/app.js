@@ -2,6 +2,19 @@ const $ = (id) => document.getElementById(id);
 
 let state = { page: 1, query: '', overview: null };
 
+function showToast(msg, kind = 'info') {
+  const region = $('toast-region');
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  region.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.3s';
+    setTimeout(() => el.remove(), 320);
+  }, 4200);
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
@@ -49,11 +62,15 @@ function renderStats(o) {
     .join('');
 }
 
+function emptyState(msg) {
+  return `<div class="empty">${escapeHtml(msg)}</div>`;
+}
+
 function renderVolumeChart(monthly) {
   const el = $('volume-chart');
   const data = (monthly || []).slice(-12);
   if (!data.length) {
-    el.innerHTML = '<p class="fineprint">No data yet.</p>';
+    el.innerHTML = emptyState('Sync your Hevy data to see your monthly volume.');
     return;
   }
   const W = 520, H = 180, PAD = 28;
@@ -75,7 +92,7 @@ function renderVolumeChart(monthly) {
 function renderTopExercises(list) {
   const el = $('top-exercises');
   if (!list?.length) {
-    el.innerHTML = '<p class="fineprint">No data yet.</p>';
+    el.innerHTML = emptyState('No exercises yet — sync to load your history.');
     return;
   }
   el.innerHTML = list
@@ -96,23 +113,31 @@ async function loadWorkouts() {
   const data = await api(`/api/workouts?page=${state.page}&pageSize=20&q=${encodeURIComponent(state.query)}`);
   const el = $('workout-list');
   if (!data.workouts.length) {
-    el.innerHTML = '<p class="fineprint">No workouts found.</p>';
+    el.innerHTML = emptyState(state.query ? `No workouts match “${state.query}”.` : 'No workouts yet — press Sync to load your history.');
   } else {
     el.innerHTML = data.workouts
       .map(
         (w) => `<div class="workout-item" data-id="${escapeHtml(w.id)}">
-        <div class="workout-head">
+        <div class="workout-head" role="button" tabindex="0" aria-label="Toggle workout details">
           <span class="workout-title">${escapeHtml(w.title || 'Workout')}</span>
           <span class="workout-summary">${w.stats.sets} sets · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${w.stats.durationMin} min` : ''}</span>
           <span class="workout-date">${fmtDateTime(w.start_time)}</span>
+          <span class="chevron">›</span>
         </div>
         <div class="workout-detail">${renderWorkoutDetail(w)}</div>
       </div>`,
       )
       .join('');
-    el.querySelectorAll('.workout-head').forEach((h) =>
-      h.addEventListener('click', () => h.parentElement.classList.toggle('open')),
-    );
+    el.querySelectorAll('.workout-head').forEach((h) => {
+      const toggle = () => h.parentElement.classList.toggle('open');
+      h.addEventListener('click', toggle);
+      h.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggle();
+        }
+      });
+    });
   }
   $('page-info').textContent = `Page ${data.page} of ${data.pageCount} · ${data.total} workouts`;
   $('prev-page').disabled = data.page <= 1;
@@ -133,7 +158,7 @@ function renderWorkoutDetail(w) {
 function renderMeasurements(measurements) {
   const el = $('measurements');
   if (!measurements?.length) {
-    el.innerHTML = '<p class="fineprint">No body measurements logged yet.</p>';
+    el.innerHTML = emptyState('No body measurements logged in Hevy yet.');
     $('weight-chart').innerHTML = '';
     return;
   }
@@ -169,7 +194,7 @@ function renderMeasurements(measurements) {
 function renderWeightProgress(w) {
   const box = $('weight-progress');
   if (!w || w.entries < 2) {
-    box.innerHTML = '<p class="fineprint">Log at least two body-weight entries to see the trend.</p>';
+    box.innerHTML = emptyState('Log at least two body-weight entries in Hevy to see the trend.');
     $('weight-progress-chart').innerHTML = '';
     return;
   }
@@ -209,7 +234,7 @@ function renderWeightProgress(w) {
 function renderExerciseProgress(list) {
   const el = $('exercise-progress');
   if (!list?.length) {
-    el.innerHTML = '<p class="fineprint">No exercise data yet.</p>';
+    el.innerHTML = emptyState('No exercise data yet — sync to load progress.');
     return;
   }
   el.innerHTML = list
@@ -234,13 +259,14 @@ async function loadProgress() {
     renderWeightProgress(p.weight);
     renderExerciseProgress(p.exercises);
   } catch {
-    $('weight-progress').innerHTML = '<p class="fineprint">Sync your data to load progress.</p>';
+    $('weight-progress').innerHTML = emptyState('Sync your data to load progress.');
   }
 }
 
 async function sync() {
   const btn = $('sync-btn');
   btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Syncing…';
   $('sync-status').textContent = 'Syncing from Hevy…';
   try {
     const data = await api('/api/sync', { method: 'POST', body: '{}' });
@@ -248,10 +274,13 @@ async function sync() {
     state.overview = data.overview;
     renderAll(data.overview, null);
     loadProgress();
+    showToast(`Synced ${data.workouts} workouts (${data.mode})`, 'success');
   } catch (err) {
-    $('sync-status').textContent = `Sync failed: ${err.message}`;
+    $('sync-status').textContent = 'Sync failed';
+    showToast(`Sync failed: ${err.message}`, 'error');
   } finally {
     btn.disabled = false;
+    btn.textContent = '⟳ Sync';
   }
 }
 
@@ -291,6 +320,7 @@ async function analyze() {
   localStorage.setItem('hh_mistral_model', model);
   const btn = $('analyze-btn');
   btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Analyzing…';
   setAiStatus('Analyzing…');
   $('ai-result').classList.remove('show');
   try {
@@ -301,10 +331,13 @@ async function analyze() {
     $('ai-result').innerHTML = renderMarkdown(data.answer);
     $('ai-result').classList.add('show');
     setAiStatus(`Done · ${data.model}`);
+    showToast('Analysis ready', 'success');
   } catch (err) {
-    setAiStatus(`Error: ${err.message}`);
+    setAiStatus('Failed');
+    showToast(`Analysis failed: ${err.message}`, 'error');
   } finally {
     btn.disabled = false;
+    btn.textContent = 'Analyze with Mistral';
   }
 }
 
@@ -318,6 +351,9 @@ async function init() {
 
   $('sync-btn').addEventListener('click', sync);
   $('analyze-btn').addEventListener('click', analyze);
+  $('ai-prompt').addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') analyze();
+  });
   $('prev-page').addEventListener('click', () => { state.page -= 1; loadWorkouts(); });
   $('next-page').addEventListener('click', () => { state.page += 1; loadWorkouts(); });
   let searchTimer;
