@@ -371,15 +371,21 @@ async function init() {
     }, 300);
   });
 
+  let me;
   try {
-    const me = await api('/api/me');
-    $('username').textContent = me.username || 'Hevy user';
-    if (me.profilePic && /^https:\/\//.test(me.profilePic)) {
-      $('avatar').src = me.profilePic;
-      $('avatar').classList.remove('hidden');
-    }
-    $('app').classList.remove('hidden');
-    $('login-view').classList.add('hidden');
+    me = await api('/api/me');
+  } catch {
+    showLogin();
+    return;
+  }
+  $('username').textContent = me.username || 'Hevy user';
+  if (me.profilePic && /^https:\/\//.test(me.profilePic)) {
+    $('avatar').src = me.profilePic;
+    $('avatar').classList.remove('hidden');
+  }
+  $('app').classList.remove('hidden');
+  $('login-view').classList.add('hidden');
+  try {
     const overview = await api('/api/overview');
     $('sync-status').textContent = overview.syncedAt
       ? `Last sync ${overview.syncedAt.slice(0, 19).replace('T', ' ')}`
@@ -387,7 +393,8 @@ async function init() {
     state.overview = overview.overview;
     renderAll(overview.overview, overview.measurements);
   } catch {
-    showLogin();
+    renderAll({ totalWorkouts: 0, totalVolumeKg: 0, totalSets: 0, workoutsThisMonth: 0, volumeThisMonthKg: 0, currentStreakDays: 0, monthly: [], topExercises: [] }, null);
+    showToast('Press Sync to load your Hevy data', 'info');
   }
 }
 
