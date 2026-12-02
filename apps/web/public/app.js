@@ -38,6 +38,24 @@ function fmtInt(n) {
   return Number(n || 0).toLocaleString('en-US');
 }
 
+function fmtCompact(n) {
+  n = Number(n || 0);
+  if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, '') + 'k';
+  return String(Math.round(n));
+}
+
+const PAGES = ['home', 'history', 'measurements', 'progress', 'ai'];
+
+function showPage(name) {
+  if (!PAGES.includes(name)) name = 'home';
+  document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === name));
+  document.querySelectorAll('.page').forEach((p) => p.classList.toggle('hidden', p.id !== `page-${name}`));
+  if (name === 'history') loadWorkouts();
+  if (name === 'progress') loadProgress();
+  if (location.hash !== `#${name}`) history.replaceState(null, '', `#${name}`);
+}
+
 function fmtDate(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -73,20 +91,35 @@ function renderVolumeChart(monthly) {
     el.innerHTML = emptyState('Sync your Hevy data to see your monthly volume.');
     return;
   }
-  const W = 520, H = 180, PAD = 28;
+  const W = 720, H = 230, PL = 48, PR = 12, PT = 20, PB = 32;
+  const iw = W - PL - PR, ih = H - PT - PB;
   const max = Math.max(...data.map((d) => d.volumeKg), 1);
-  const bw = (W - PAD * 2) / data.length;
-  const bars = data
-    .map((d, i) => {
-      const h = Math.max(2, (d.volumeKg / max) * (H - PAD * 2));
-      const x = PAD + i * bw + bw * 0.15;
-      const y = H - PAD - h;
-      const w = bw * 0.7;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#6e8bff"><title>${escapeHtml(d.month)}: ${fmtInt(d.volumeKg)} kg, ${d.workouts} workouts</title></rect>
-        <text x="${(x + w / 2).toFixed(1)}" y="${H - 10}" font-size="10" fill="#9aa4b2" text-anchor="middle">${escapeHtml(d.month.slice(5))}</text>`;
+  const bw = iw / data.length;
+  const grid = [0, 0.5, 1]
+    .map((t) => {
+      const y = PT + ih - t * ih;
+      const v = max * t;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${fmtCompact(v)}</text>`;
     })
     .join('');
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${bars}</svg>`;
+  const bars = data
+    .map((d, i) => {
+      const h = Math.max(2, (d.volumeKg / max) * ih);
+      const x = PL + i * bw + bw * 0.15;
+      const y = PT + ih - h;
+      const w = bw * 0.7;
+      const cx = (x + w / 2).toFixed(1);
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#7c9bff"><title>${escapeHtml(d.month)}: ${fmtInt(d.volumeKg)} kg, ${d.workouts} workouts</title></rect>
+        <text x="${cx}" y="${(y - 5).toFixed(1)}" font-size="9.5" fill="#98a1b3" text-anchor="middle">${fmtCompact(d.volumeKg)}</text>
+        <text x="${cx}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="middle">${escapeHtml(d.month.slice(5))}</text>`;
+    })
+    .join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    ${grid}${bars}
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Volume (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Month</text>
+  </svg>`;
 }
 
 function renderTopExercises(list) {
@@ -147,10 +180,24 @@ async function loadWorkouts() {
 function renderWorkoutDetail(w) {
   return (w.exercises || [])
     .map((ex) => {
-      const sets = (ex.sets || [])
-        .map((s) => `<div class="set-line">${s.type !== 'normal' ? escapeHtml(s.type) + ' · ' : ''}${s.weight_kg != null ? escapeHtml(s.weight_kg) + ' kg × ' : ''}${escapeHtml(s.reps ?? 0)} reps${s.rpe ? ` · RPE ${escapeHtml(s.rpe)}` : ''}</div>`)
+      const rows = (ex.sets || [])
+        .map((s, i) => {
+          const badge = s.type && s.type !== 'normal' ? ` <span class="set-type">${escapeHtml(s.type)}</span>` : '';
+          return `<tr>
+            <td>${i + 1}${badge}</td>
+            <td>${s.weight_kg != null ? escapeHtml(s.weight_kg) + ' kg' : '—'}</td>
+            <td>${escapeHtml(s.reps ?? 0)}</td>
+            <td>${s.rpe ? escapeHtml(s.rpe) : '—'}</td>
+          </tr>`;
+        })
         .join('');
-      return `<div class="exercise-block"><div class="ex-title">${escapeHtml(ex.title)}</div>${sets}</div>`;
+      return `<div class="exercise-block">
+        <div class="ex-title">${escapeHtml(ex.title)}</div>
+        <table class="set-table">
+          <thead><tr><th>Set</th><th>Weight</th><th>Reps</th><th>RPE</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
     })
     .join('');
 }
@@ -176,18 +223,29 @@ function renderMeasurements(measurements) {
     chart.innerHTML = '';
     return;
   }
-  const W = 520, H = 160, PAD = 28;
+  const W = 720, H = 200, PL = 48, PR = 12, PT = 14, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB;
   const values = series.map((m) => m.weight_kg);
   const min = Math.min(...values) - 1;
   const max = Math.max(...values) + 1;
-  const sx = (i) => PAD + (i / (series.length - 1)) * (W - PAD * 2);
-  const sy = (v) => H - PAD - ((v - min) / (max - min)) * (H - PAD * 2);
+  const sx = (i) => PL + (i / (series.length - 1)) * iw;
+  const sy = (v) => PT + ih - ((v - min) / (max - min)) * ih;
   const points = series.map((m, i) => `${sx(i).toFixed(1)},${sy(m.weight_kg).toFixed(1)}`).join(' ');
-  chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">
+  const grid = [0, 0.5, 1]
+    .map((t) => {
+      const y = PT + ih - t * ih;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
+    })
+    .join('');
+  chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    ${grid}
     <polyline points="${points}" fill="none" stroke="#4ade80" stroke-width="2"/>
     ${series.map((m, i) => `<circle cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="3" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
-    <text x="${PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2">${escapeHtml(series[0].date)}</text>
-    <text x="${W - PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
+    <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Date</text>
   </svg>`;
 }
 
@@ -211,23 +269,34 @@ function renderWeightProgress(w) {
 
   const series = w.series;
   const chart = $('weight-progress-chart');
-  const W = 520, H = 180, PAD = 30;
+  const W = 720, H = 210, PL = 48, PR = 12, PT = 14, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB;
   const values = series.map((s) => s.weightKg);
   const min = Math.min(...values) - 1;
   const max = Math.max(...values) + 1;
   const x0 = series.length - 1;
-  const sx = (i) => PAD + (i / Math.max(1, x0 + 12)) * (W - PAD * 2);
-  const sy = (v) => H - PAD - ((v - min) / (max - min)) * (H - PAD * 2);
+  const sx = (i) => PL + (i / Math.max(1, x0 + 12)) * iw;
+  const sy = (v) => PT + ih - ((v - min) / (max - min)) * ih;
   const pts = series.map((s, i) => `${sx(i).toFixed(1)},${sy(s.weightKg).toFixed(1)}`).join(' ');
   const lastX = sx(series.length - 1), lastY = sy(series[series.length - 1].weightKg);
   const projEndX = sx(x0 + 12);
-  const projEndY = lastY - ((w.trend.slopeKgPerWeek / 7) * 12) / (max - min) * (H - PAD * 2);
-  chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">
+  const projEndY = lastY - ((w.trend.slopeKgPerWeek / 7) * 12) / (max - min) * ih;
+  const grid = [0, 0.5, 1]
+    .map((t) => {
+      const y = PT + ih - t * ih;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
+    })
+    .join('');
+  chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    ${grid}
     <polyline points="${pts}" fill="none" stroke="#4ade80" stroke-width="2"/>
     <line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>
     ${series.map((s, i) => `<circle cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="3" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
-    <text x="${PAD}" y="${H - 8}" font-size="10" fill="#9aa4b2">${escapeHtml(series[0].date)}</text>
-    <text x="${W - PAD}" y="${H - 8}" font-size="10" fill="#fbbf24" text-anchor="end">+12w projection</text>
+    <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">+12w projection</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Date</text>
   </svg>`;
 }
 
@@ -239,15 +308,19 @@ function renderExerciseProgress(list) {
   }
   el.innerHTML = list
     .map((e) => {
-      const proj = (e.projection ?? []).map((p) => `+${p.weeks}w: ${p.e1rmKg} kg`).join(' · ');
-      const slope = e.slopeKgPerWeek == null ? 'insufficient data' : `${e.slopeKgPerWeek > 0 ? '+' : ''}${e.slopeKgPerWeek} kg/week (R² ${e.r2})`;
-      const milestone = e.weeksToNext5kg != null ? `~${e.weeksToNext5kg} weeks to +5 kg est. 1RM at current rate` : 'not enough trend yet';
-      return `<div class="exercise-row exercise-row-stacked">
-        <div class="exercise-row-meta"><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
-        <div class="ex-meta">est. 1RM now <strong>${e.currentE1rmKg} kg</strong> (best ever ${e.bestE1rmKg} kg) · best set ${e.bestSet ? `${escapeHtml(e.bestSet.weightKg)} kg × ${escapeHtml(e.bestSet.reps)}` : '—'}</div>
-        <div class="ex-meta">rate: ${escapeHtml(slope)} · ${escapeHtml(milestone)}</div>
-        <div class="ex-meta">projection: ${escapeHtml(proj || '—')}</div>
-        <div class="ex-meta">${escapeHtml(e.recommendation ?? '')}</div>
+      const slope = e.slopeKgPerWeek == null ? 'insufficient data' : `${e.slopeKgPerWeek > 0 ? '+' : ''}${e.slopeKgPerWeek} kg/wk${e.r2 != null ? ` (R² ${e.r2})` : ''}`;
+      const milestone = e.weeksToNext5kg != null ? `~${e.weeksToNext5kg}w to +5 kg est. 1RM` : '';
+      const proj = (e.projection ?? []).map((p) => `<span class="proj-chip">+${p.weeks}w <strong>${p.e1rmKg} kg</strong></span>`).join('');
+      return `<div class="progress-card">
+        <div class="pc-head"><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
+        <div class="pc-stats">
+          <div class="pc-stat"><span class="pc-label">Est. 1RM now</span><span class="pc-value">${e.currentE1rmKg} kg</span></div>
+          <div class="pc-stat"><span class="pc-label">Best ever</span><span class="pc-value">${e.bestE1rmKg} kg</span></div>
+          <div class="pc-stat"><span class="pc-label">Best set</span><span class="pc-value">${e.bestSet ? `${escapeHtml(e.bestSet.weightKg)} kg × ${escapeHtml(e.bestSet.reps)}` : '—'}</span></div>
+          <div class="pc-stat"><span class="pc-label">Rate</span><span class="pc-value">${escapeHtml(slope)}</span></div>
+        </div>
+        ${proj ? `<div class="pc-proj">${proj}</div>` : ''}
+        <div class="pc-goal">${escapeHtml(e.recommendation ?? '')}${milestone ? ` · ${escapeHtml(milestone)}` : ''}</div>
       </div>`;
     })
     .join('') + '<p class="progress-note">Est. 1RM = mean of Epley (1985), Brzycki (1993) and Lombardi (1989) formulas, valid ≤12 reps (LeSuer et al. 1997, JSCR); individual error can be ±10%. Projections are linear fits of your own history.</p>';
@@ -352,7 +425,22 @@ async function init() {
     history.replaceState(null, '', '/');
   }
   $('mistral-key').value = localStorage.getItem('hh_mistral_key') || '';
-  $('mistral-model').value = localStorage.getItem('hh_mistral_model') || '';
+  const modelSel = $('mistral-model');
+  const savedModel = localStorage.getItem('hh_mistral_model');
+  if (savedModel) {
+    if (![...modelSel.options].some((o) => o.value === savedModel)) {
+      const opt = document.createElement('option');
+      opt.value = savedModel;
+      opt.textContent = savedModel;
+      modelSel.appendChild(opt);
+    }
+    modelSel.value = savedModel;
+  }
+  modelSel.addEventListener('change', () => localStorage.setItem('hh_mistral_model', modelSel.value));
+
+  document.querySelectorAll('.nav-item').forEach((b) => b.addEventListener('click', () => showPage(b.dataset.page)));
+  window.addEventListener('hashchange', () => showPage(location.hash.replace('#', '')));
+  showPage(location.hash.replace('#', ''));
 
   $('sync-btn').addEventListener('click', sync);
   $('analyze-btn').addEventListener('click', analyze);

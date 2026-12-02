@@ -34,69 +34,98 @@
       </div>
     </header>
 
-    <main class="container">
-      <section class="stat-grid" id="stat-grid"></section>
+    <div class="shell">
+      <aside class="sidebar">
+        <nav class="nav" aria-label="Main navigation">
+          <button class="nav-item active" data-page="home"><span class="nav-icon">⌂</span>Home</button>
+          <button class="nav-item" data-page="history"><span class="nav-icon">🗓️</span>History</button>
+          <button class="nav-item" data-page="measurements"><span class="nav-icon">⚖️</span>Measurements</button>
+          <button class="nav-item" data-page="progress"><span class="nav-icon">📈</span>Progress</button>
+          <button class="nav-item" data-page="ai"><span class="nav-icon">✦</span>AI Coach</button>
+        </nav>
+      </aside>
 
-      <div class="grid-2">
-        <section class="card">
-          <h2>Monthly volume</h2>
-          <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
+      <main class="container">
+        <section class="page" id="page-home">
+          <section class="stat-grid" id="stat-grid"></section>
+
+          <section class="card">
+            <h2>Monthly volume</h2>
+            <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
+          </section>
+
+          <section class="card">
+            <h2>Top exercises</h2>
+            <div id="top-exercises" class="exercise-list exercise-grid"><div class="skeleton sk-120"></div></div>
+          </section>
         </section>
-        <section class="card">
-          <h2>Top exercises</h2>
-          <div id="top-exercises" class="exercise-list"><div class="skeleton sk-120"></div></div>
+
+        <section class="page hidden" id="page-history">
+          <section class="card">
+            <div class="card-header">
+              <h2>Workout history</h2>
+              <input type="search" id="search" class="input search-input" placeholder="Search title or exercise…" aria-label="Search workouts" />
+            </div>
+            <div id="workout-list" class="workout-list"><div class="skeleton sk-200"></div></div>
+            <div class="pager">
+              <button class="btn" id="prev-page">← Prev</button>
+              <span id="page-info"></span>
+              <button class="btn" id="next-page">Next →</button>
+            </div>
+          </section>
         </section>
-      </div>
 
-      <section class="card">
-        <div class="card-header">
-          <h2>Workout history</h2>
-          <input type="search" id="search" class="input search-input" placeholder="Search title or exercise…" aria-label="Search workouts" />
-        </div>
-        <div id="workout-list" class="workout-list"><div class="skeleton sk-200"></div></div>
-        <div class="pager">
-          <button class="btn" id="prev-page">← Prev</button>
-          <span id="page-info"></span>
-          <button class="btn" id="next-page">Next →</button>
-        </div>
-      </section>
+        <section class="page hidden" id="page-measurements">
+          <section class="card">
+            <h2>Body measurements</h2>
+            <div id="measurements" class="measurements"></div>
+            <div id="weight-chart" class="chart"></div>
+          </section>
+        </section>
 
-      <section class="card">
-        <h2>Body measurements</h2>
-        <div id="measurements" class="measurements"></div>
-        <div id="weight-chart" class="chart"></div>
-      </section>
+        <section class="page hidden" id="page-progress">
+          <section class="card">
+            <h2>Progress analysis</h2>
+            <div class="grid-2">
+              <div>
+                <h3 class="subhead">Body weight</h3>
+                <div id="weight-progress" class="measurements measure-grid"></div>
+                <div id="weight-progress-chart" class="chart"></div>
+              </div>
+              <div>
+                <h3 class="subhead">Exercises (est. 1RM)</h3>
+                <div id="exercise-progress" class="exercise-list"></div>
+              </div>
+            </div>
+          </section>
+        </section>
 
-      <section class="card">
-        <h2>Progress analysis</h2>
-        <div class="grid-2">
-          <div>
-            <h3 class="subhead">Body weight</h3>
-            <div id="weight-progress" class="measurements"></div>
-            <div id="weight-progress-chart" class="chart"></div>
-          </div>
-          <div>
-            <h3 class="subhead">Exercises (est. 1RM)</h3>
-            <div id="exercise-progress" class="exercise-list"></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="card ai-card">
-        <h2>✦ AI Coach <span class="badge">Mistral</span></h2>
-        <p class="fineprint">Your Mistral API key is sent only with the analysis request and is never stored by this app (kept in your browser's localStorage).</p>
-        <div class="ai-controls">
-          <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
-          <input type="text" id="mistral-model" class="input input-narrow" placeholder="model (e.g. mistral-small-latest)" />
-        </div>
-        <textarea id="ai-prompt" class="input textarea" rows="3" placeholder="Ask about your progress… e.g. “Am I progressing on bench press? Where am I plateauing?”"></textarea>
-        <div class="ai-actions">
-          <button class="btn btn-primary" id="analyze-btn">Analyze with Mistral</button>
-          <span id="ai-status" class="fineprint"></span>
-        </div>
-        <div id="ai-result" class="ai-result"></div>
-      </section>
-    </main>
+        <section class="page hidden" id="page-ai">
+          <section class="card ai-card">
+            <h2>✦ AI Coach <span class="badge">Mistral</span></h2>
+            <p class="fineprint">Your Mistral API key is sent only with the analysis request and is never stored by this app (kept in your browser's localStorage).</p>
+            <div class="ai-controls">
+              <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
+              <select id="mistral-model" class="input input-narrow" aria-label="Model">
+                <option value="mistral-large-latest">Mistral Large 4 · mistral-large-latest</option>
+                <option value="mistral-medium-latest">Mistral Medium · mistral-medium-latest</option>
+                <option value="mistral-small-latest" selected>Mistral Small · mistral-small-latest</option>
+                <option value="ministral-14b-latest">Ministral 14B · ministral-14b-latest</option>
+                <option value="deepseek-v4-1-flash-1017">DeepSeek V4.1 Flash · deepseek-v4-1-flash-1017</option>
+                <option value="zai-glm-5-4">Z.ai GLM 5.4 · zai-glm-5-4</option>
+                <option value="zai-glm-5-3-flash">Z.ai GLM 5.3 Flash · zai-glm-5-3-flash</option>
+              </select>
+            </div>
+            <textarea id="ai-prompt" class="input textarea" rows="3" placeholder="Ask about your progress… e.g. “Am I progressing on bench press? Where am I plateauing?”"></textarea>
+            <div class="ai-actions">
+              <button class="btn btn-primary" id="analyze-btn">Analyze with Mistral</button>
+              <span id="ai-status" class="fineprint"></span>
+            </div>
+            <div id="ai-result" class="ai-result"></div>
+          </section>
+        </section>
+      </main>
+    </div>
   </div>
 
   <footer class="footer-note">Hevy Helper · local-first · read-only Hevy OAuth · data cached on this device</footer>
