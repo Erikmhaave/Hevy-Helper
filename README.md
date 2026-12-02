@@ -1,0 +1,80 @@
+# Hevy Helper
+
+A minimal, local-first web dashboard for your [Hevy](https://hevy.com) account. It uses the
+**Hevy OAuth login flow** (not a personal API key), shows your stats, workout history and body
+measurements, and can analyse your progress with your own **Mistral AI** key.
+
+Built from the official docs at [developers.hevy.com](https://developers.hevy.com/).
+
+## Features
+
+- **OAuth login** — authorization-code flow against `https://hevy.com/oauth/authorize`, token
+  exchange and refresh on the server (`https://hevy.com/api/token`). Read-only scopes only:
+  `read-workout`, `read-routine`, `read-exercise`, `read-body-measurement`, `read-profile`.
+- **Smart syncing** — reads `GET /v1/workouts/count` first; only does a full paged fetch
+  (`GET /v1/workouts`, `pageSize=10`, 4 requests in parallel) when the count changed, otherwise
+  applies incremental updates via `GET /v1/workouts/events?since=…`. Results are cached on disk,
+  so reopening the app costs zero Hevy calls. The global limit is 1,000 requests / 5 min per IP,
+  so ~400 workouts ≈ 40 calls on a cold sync and near-zero afterwards. HTTP 429 responses are
+  retried with backoff.
+- **Stats & history** — total volume, monthly trend chart, current streak, top exercises with
+  best weight / estimated 1RM, searchable workout history, body-weight chart.
+- **AI Coach** — sends a compact JSON snapshot of your data plus your question to the Mistral
+  Chat Completions API. Your Mistral key is only kept in the browser's `localStorage` and sent
+  with the analysis request; the server never stores or logs it.
+
+## Security notes
+
+- Binds to `127.0.0.1` only — not exposed to the network.
+- Session cookie is `HttpOnly`, `SameSite=Lax`; Hevy tokens are stored AES-256-GCM encrypted at
+  rest in `data/sessions.enc` (key derived from `SESSION_SECRET`).
+- The OAuth `state` parameter is validated on callback; the client secret never leaves the server.
+
+## Setup
+
+1. Create an OAuth app at <https://developers.hevy.com/apps> and add
+   `http://localhost:3000/oauth/callback` as a redirect URI.
+2. Copy `.env.example` to `.env` and fill in `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET`,
+   `HEVY_REDIRECT_URI`, and a random `SESSION_SECRET`
+   (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
+3. Run:
+
+   ```bash
+   npm start
+   ```
+
+   (No dependencies to install — Node.js ≥ 20 standard library only.)
+
+4. Open <http://localhost:3000>, click **Connect with Hevy**, approve the read-only scopes,
+   then press **Sync**.
+
+## Deploy to Mistral Studio (Mistral App)
+
+The repo is structured as a Mistral App (`mistral.json`, single `web` module, Node runtime,
+`deploy/docker/Dockerfile.web`).
+
+1. Install the [Mistral GitHub App](https://github.com/apps/mistralai) on this repository, and
+   connect GitHub to your Mistral account.
+2. In the Hevy OAuth app at <https://developers.hevy.com/apps>, add the deployed app URL
+   (`https://<app-url>/oauth/callback`) as a redirect URI.
+3. From this directory: `mistral login`, then `mistral deploy` (push first — deploy builds the
+   pushed commit).
+4. In Studio, open the app's **Secrets** tab and set: `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET`,
+   `HEVY_REDIRECT_URI` (the deployed URL + `/oauth/callback`), `SESSION_SECRET`, and optionally
+   `MISTRAL_MODEL`. Never commit these.
+5. Open the printed app URL, click **Connect with Hevy**, and sync.
+
+## API used
+
+| Purpose | Endpoint |
+| --- | --- |
+| Login redirect | `GET https://hevy.com/oauth/authorize` |
+| Token exchange / refresh | `POST https://hevy.com/api/token` |
+| Workouts (paged) | `GET https://api.hevyapp.com/v1/workouts?page=&pageSize=` |
+| Workout count | `GET /v1/workouts/count` |
+| Incremental events | `GET /v1/workouts/events?since=` |
+| Single workout | `GET /v1/workouts/{id}` |
+| Body measurements | `GET /v1/body_measurements` |
+| Profile | `GET /v1/user/info` |
+
+Rate limit reference: <https://developers.hevy.com/rate-limits> (1,000 req / 5 min per IP).

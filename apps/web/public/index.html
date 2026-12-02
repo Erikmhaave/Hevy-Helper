@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hevy Helper</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏋️</text></svg>" />
+</head>
+<body>
+  <div id="login-view" class="login-view hidden">
+    <div class="login-card">
+      <div class="logo">🏋️</div>
+      <h1>Hevy Helper</h1>
+      <p class="tagline">Your Hevy stats, history and AI coaching — in one minimal dashboard.</p>
+      <a class="btn btn-primary btn-lg" href="/auth/login">Connect with Hevy</a>
+      <p class="fineprint">Uses Hevy OAuth (read-only scopes). Your credentials stay on Hevy's servers; tokens are stored encrypted on this device.</p>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="brand">🏋️ Hevy Helper</div>
+      <div class="topbar-right">
+        <div class="sync-status" id="sync-status"></div>
+        <button class="btn" id="sync-btn">⟳ Sync</button>
+        <div class="user-chip">
+          <img id="avatar" class="avatar hidden" alt="" />
+          <span id="username"></span>
+        </div>
+        <a class="btn btn-ghost" href="/auth/logout">Log out</a>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="stat-grid" id="stat-grid"></section>
+
+      <div class="grid-2">
+        <section class="card">
+          <h2>Monthly volume</h2>
+          <div id="volume-chart" class="chart"></div>
+        </section>
+        <section class="card">
+          <h2>Top exercises</h2>
+          <div id="top-exercises" class="exercise-list"></div>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Workout history</h2>
+          <input type="search" id="search" class="input" placeholder="Search title or exercise…" />
+        </div>
+        <div id="workout-list" class="workout-list"></div>
+        <div class="pager">
+          <button class="btn" id="prev-page">← Prev</button>
+          <span id="page-info"></span>
+          <button class="btn" id="next-page">Next →</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Body measurements</h2>
+        <div id="measurements" class="measurements"></div>
+        <div id="weight-chart" class="chart"></div>
+      </section>
+
+      <section class="card ai-card">
+        <h2>✦ AI Coach <span class="badge">Mistral</span></h2>
+        <p class="fineprint">Your Mistral API key is sent only with the analysis request and is never stored by this app (kept in your browser's localStorage).</p>
+        <div class="ai-controls">
+          <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
+          <input type="text" id="mistral-model" class="input input-narrow" placeholder="model (e.g. mistral-small-latest)" />
+        </div>
+        <textarea id="ai-prompt" class="input textarea" rows="3" placeholder="Ask about your progress… e.g. “Am I progressing on bench press? Where am I plateauing?”"></textarea>
+        <div class="ai-actions">
+          <button class="btn btn-primary" id="analyze-btn">Analyze with Mistral</button>
+          <span id="ai-status" class="fineprint"></span>
+        </div>
+        <div id="ai-result" class="ai-result"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

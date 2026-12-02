@@ -1,0 +1,97 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+
+function ensureDataDir() {
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+}
+
+function keyFromSecret(secret) {
+  return crypto.createHash('sha256').update(String(secret)).digest();
+}
+
+export function encryptJson(obj, secret) {
+  const iv = crypto.randomBytes(12);
+  const key = keyFromSecret(secret);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plain = Buffer.from(JSON.stringify(obj), 'utf8');
+  const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return JSON.stringify({ iv: iv.toString('hex'), tag: tag.toString('hex'), data: enc.toString('hex') });
+}
+
+export function decryptJson(payload, secret) {
+  const { iv, tag, data } = JSON.parse(payload);
+  const key = keyFromSecret(secret);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
+  decipher.setAuthTag(Buffer.from(tag, 'hex'));
+  const dec = Buffer.concat([decipher.update(Buffer.from(data, 'hex')), decipher.final()]);
+  return JSON.parse(dec.toString('utf8'));
+}
+
+export class SecureFileStore {
+  constructor(filename, secret) {
+    ensureDataDir();
+    this.file = path.join(DATA_DIR, filename);
+    this.secret = secret;
+    this.data = this.#load();
+  }
+
+  #load() {
+    try {
+      const raw = fs.readFileSync(this.file, 'utf8');
+      return decryptJson(raw, this.secret);
+    } catch {
+      return {};
+    }
+  }
+
+  get(key) {
+    return this.data[key];
+  }
+
+  set(key, value) {
+    this.data[key] = value;
+    this.#persist();
+  }
+
+  delete(key) {
+    delete this.data[key];
+    this.#persist();
+  }
+
+  #persist() {
+    const tmp = this.file + '.tmp';
+    fs.writeFileSync(tmp, encryptJson(this.data, this.secret), { mode: 0o600 });
+    fs.renameSync(tmp, this.file);
+  }
+}
+
+export class JsonCache {
+  constructor(filename) {
+    ensureDataDir();
+    this.file = path.join(DATA_DIR, filename);
+    this.data = this.#load();
+  }
+
+  #load() {
+    try {
+      return JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    } catch {
+      return {};
+    }
+  }
+
+  get(key) {
+    return this.data[key];
+  }
+
+  set(key, value) {
+    this.data[key] = value;
+    const tmp = this.file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(this.data), { mode: 0o600 });
+    fs.renameSync(tmp, this.file);
+  }
+}

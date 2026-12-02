@@ -1,0 +1,13 @@
+{
+  "name": "hevy-helper",
+  "version": "1.0.0",
+  "description": "Minimal, secure web dashboard for your Hevy account (OAuth login) with Mistral AI analysis.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}
