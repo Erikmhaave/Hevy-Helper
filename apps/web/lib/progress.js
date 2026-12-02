@@ -92,15 +92,22 @@ export function analyzeExercises(workouts) {
         templateId: ex.exercise_template_id ?? null,
         sessions: new Set(),
         points: [],
+        weightPoints: [],
         bestSet: null,
         bestE1rm: 0,
+        bestWeightKg: 0,
       };
       cur.sessions.add(w.id);
       let dayBest = 0;
+      let dayMaxWeight = 0;
       for (const set of ex.sets ?? []) {
         if (set.type === 'warmup') continue;
         const weight = Number(set.weight_kg) || 0;
         const reps = Number(set.reps) || 0;
+        if (weight > 0) {
+          dayMaxWeight = Math.max(dayMaxWeight, weight);
+          cur.bestWeightKg = Math.max(cur.bestWeightKg, weight);
+        }
         const e1rm = estimate1rm(weight, reps);
         if (e1rm != null) {
           dayBest = Math.max(dayBest, e1rm);
@@ -111,6 +118,7 @@ export function analyzeExercises(workouts) {
         }
       }
       if (dayBest > 0) cur.points.push({ date: w.start_time, x: timeX(w.start_time), y: dayBest });
+      if (dayMaxWeight > 0) cur.weightPoints.push({ date: w.start_time, x: timeX(w.start_time), y: dayMaxWeight });
       byExercise.set(key, cur);
     }
   }
@@ -118,6 +126,15 @@ export function analyzeExercises(workouts) {
   const result = [];
   for (const ex of byExercise.values()) {
     const points = ex.points.sort((a, b) => a.x - b.x);
+    const weightPoints = ex.weightPoints.sort((a, b) => a.x - b.x);
+    const wReg = weightPoints.length >= 2 ? linearRegression(weightPoints) : null;
+    const weightSlopeKgPerWeek = wReg ? wReg.slope * 7 : null;
+    const weightProjection = wReg
+      ? PROJECTION_WEEKS.map((weeks) => ({
+          weeks,
+          weightKg: Math.round((wReg.intercept + wReg.slope * weeks * 7) * 10) / 10,
+        }))
+      : null;
     const reg = points.length >= MIN_WEIGHT_POINTS ? linearRegression(points) : null;
     const slopeKgPerWeek = reg ? reg.slope * 7 : null;
     const currentE1rm = points.length ? points[points.length - 1].y : ex.bestE1rm;
@@ -149,7 +166,11 @@ export function analyzeExercises(workouts) {
       projection,
       weeksToNext5kg: weeksToMilestone,
       lastDone: lastDate ? lastDate.slice(0, 10) : null,
+      bestWeightKg: Math.round(ex.bestWeightKg * 10) / 10,
       series: points.map((p) => ({ date: p.date.slice(0, 10), e1rmKg: Math.round(p.y * 10) / 10 })),
+      weightSeries: weightPoints.map((p) => ({ date: p.date.slice(0, 10), weightKg: Math.round(p.y * 10) / 10 })),
+      weightSlopeKgPerWeek: weightSlopeKgPerWeek == null ? null : Math.round(weightSlopeKgPerWeek * 100) / 100,
+      weightProjection,
       recommendation,
     });
   }

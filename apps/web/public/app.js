@@ -161,37 +161,7 @@ async function loadRecent() {
   }
 }
 
-let chartTip = null;
-function ensureChartTip() {
-  if (!chartTip) {
-    chartTip = document.createElement('div');
-    chartTip.id = 'chart-tip';
-    chartTip.className = 'hidden';
-    document.body.appendChild(chartTip);
-  }
-  return chartTip;
-}
-document.addEventListener('mouseover', (e) => {
-  const dot = e.target.closest && e.target.closest('.chart-dot');
-  if (!dot) return;
-  const tip = ensureChartTip();
-  tip.textContent = dot.dataset.tip || '';
-  tip.classList.remove('hidden');
-});
-document.addEventListener('mousemove', (e) => {
-  if (!chartTip || chartTip.classList.contains('hidden')) return;
-  const pad = 12;
-  const r = chartTip.getBoundingClientRect();
-  let x = e.clientX + pad;
-  let y = e.clientY + pad;
-  if (x + r.width > window.innerWidth - 8) x = e.clientX - r.width - pad;
-  if (y + r.height > window.innerHeight - 8) y = e.clientY - r.height - pad;
-  chartTip.style.left = `${x}px`;
-  chartTip.style.top = `${y}px`;
-});
-document.addEventListener('mouseout', (e) => {
-  if (e.target.closest && e.target.closest('.chart-dot') && chartTip) chartTip.classList.add('hidden');
-});
+
 
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -237,7 +207,7 @@ function rpeCell(rpe) {
   const v = Math.min(10, Math.max(6, Number(rpe) || 6));
   const hue = Math.round(120 - ((v - 6) / 4) * 120);
   const pct = Math.round(((v - 6) / 4) * 100);
-  return `<div class="rpe-bar" title="RPE ${v}"><div class="rpe-fill" style="width:${pct}%;background:hsl(${hue} 70% 50%)"></div><span class="rpe-num">${v}</span></div>`;
+  return `<div class="rpe-bar" title="RPE ${v}"><div class="rpe-fill" style="width:${pct}%;background-color:hsl(${hue}, 72%, 45%);background-image:linear-gradient(90deg, hsl(${hue}, 72%, 38%), hsl(${hue}, 72%, 52%))"></div><span class="rpe-num">${v}</span></div>`;
 }
 
 function renderWorkoutDetail(w) {
@@ -328,7 +298,7 @@ function renderWeightProgress(w) {
     `<div class="measure-chip"><div class="m-label">Energy balance</div><div class="m-value">${sign}${delta} kcal/day ${label}</div></div>`,
     ...(w.projection ?? []).map((p) => `<div class="measure-chip"><div class="m-label">Projected +${p.weeks}w</div><div class="m-value">${p.weightKg} kg</div></div>`),
   ];
-  box.innerHTML = chips.join('') + '<p class="progress-note">Energy equivalent ≈ 7,700 kcal per kg of body-weight change (Wishnofsky 1958; dynamic models, Hall et al. 2011, show short-term change is mostly water/glycogen). Projection is a linear fit of your logged weights — an estimate, not a guarantee.</p>';
+  box.innerHTML = chips.join('');
 
   const series = w.series;
   const chart = $('weight-progress-chart');
@@ -381,7 +351,7 @@ function renderExerciseProgress(list) {
         </div>
         <div class="pc-stats">
           <div class="pc-stat"><span class="pc-label">Est. 1RM now</span><span class="pc-value">${e.currentE1rmKg} kg</span></div>
-          <div class="pc-stat"><span class="pc-label">Best ever</span><span class="pc-value">${e.bestE1rmKg} kg</span></div>
+          <div class="pc-stat"><span class="pc-label">Heaviest ever</span><span class="pc-value">${e.bestWeightKg ?? e.bestE1rmKg} kg</span></div>
           <div class="pc-stat"><span class="pc-label">Best set</span><span class="pc-value">${e.bestSet ? `${escapeHtml(e.bestSet.weightKg)} kg × ${escapeHtml(e.bestSet.reps)}` : '—'}</span></div>
           <div class="pc-stat"><span class="pc-label">Rate</span><span class="pc-value">${escapeHtml(slope)}</span></div>
         </div>
@@ -413,26 +383,27 @@ function renderExerciseProgress(list) {
 }
 
 function renderExerciseChart(el, e) {
-  const series = (e.series || []).filter((s) => s.e1rmKg != null);
+  const series = (e.weightSeries?.length ? e.weightSeries : e.series || []).map((s) => ({ date: s.date, v: s.weightKg ?? s.e1rmKg }));
   if (series.length < 2) {
     el.innerHTML = emptyState('Not enough sessions yet to chart this exercise.');
     return;
   }
+  const slope = e.weightSlopeKgPerWeek ?? e.slopeKgPerWeek;
   const W = 720, H = 210, PL = 48, PR = 12, PT = 14, PB = 30;
   const iw = W - PL - PR, ih = H - PT - PB;
   const t = (s) => new Date(s.date + 'T00:00:00Z').getTime() / 86400000;
   const t0 = t(series[0]);
   const tLast = t(series[series.length - 1]);
   const span = Math.max(1, tLast - t0 + 84);
-  const values = series.map((s) => s.e1rmKg);
+  const values = series.map((s) => s.v);
   const min = Math.min(...values) - 1;
   const max = Math.max(...values) + 1;
   const sx = (i) => PL + ((t(series[i]) - t0) / span) * iw;
   const sy = (v) => PT + ih - ((v - min) / (max - min)) * ih;
-  const pts = series.map((s, i) => `${sx(i).toFixed(1)},${sy(s.e1rmKg).toFixed(1)}`).join(' ');
-  const lastX = sx(series.length - 1), lastY = sy(series[series.length - 1].e1rmKg);
+  const pts = series.map((s, i) => `${sx(i).toFixed(1)},${sy(s.v).toFixed(1)}`).join(' ');
+  const lastX = sx(series.length - 1), lastY = sy(series[series.length - 1].v);
   const projEndX = PL + iw;
-  const projEndY = e.slopeKgPerWeek != null ? lastY - ((e.slopeKgPerWeek / 7) * 84) / (max - min) * ih : lastY;
+  const projEndY = slope != null ? lastY - ((slope / 7) * 84) / (max - min) * ih : lastY;
   const grid = [0, 0.5, 1]
     .map((k) => {
       const y = PT + ih - k * ih;
@@ -443,11 +414,11 @@ function renderExerciseChart(el, e) {
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}
     <polyline points="${pts}" fill="none" stroke="#7c9bff" stroke-width="2"/>
-    ${e.slopeKgPerWeek != null ? `<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>` : ''}
-    ${series.map((s, i) => `<circle class="chart-dot" data-tip="${escapeHtml(s.date)}: est. 1RM ${s.e1rmKg} kg" cx="${sx(i).toFixed(1)}" cy="${sy(s.e1rmKg).toFixed(1)}" r="4" fill="#7c9bff"><title>${escapeHtml(s.date)}: est. 1RM ${s.e1rmKg} kg</title></circle>`).join('')}
+    ${slope != null ? `<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>` : ''}
+    ${series.map((s, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(s.v).toFixed(1)}" r="4" fill="#7c9bff"><title>${escapeHtml(s.date)}: ${s.v} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">${escapeHtml(series[series.length - 1].date)} +12w</text>
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Est. 1RM (kg)</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
     <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Date</text>
   </svg>`;
 }
@@ -510,34 +481,88 @@ function renderMarkdown(md) {
   return html;
 }
 
-async function analyze() {
+const chatHistory = [];
+
+function appendChatMsg(role, content) {
+  const log = $('chat-log');
+  const el = document.createElement('div');
+  el.className = `msg ${role}`;
+  if (role === 'assistant') el.innerHTML = content ? renderMarkdown(content) : '<span class="spinner"></span>';
+  else el.textContent = content;
+  log.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+
+async function sendChat() {
   const key = $('mistral-key').value.trim();
   const model = $('mistral-model').value.trim();
   const prompt = $('ai-prompt').value.trim();
-  if (!key) return setAiStatus('Enter your Mistral API key first.');
-  if (!prompt) return setAiStatus('Ask a question first.');
+  if (!key) return setAiStatus('Enter your Mistral API key first (API key section above).');
+  if (!prompt) return setAiStatus('Type a message first.');
   localStorage.setItem('hh_mistral_key', key);
   localStorage.setItem('hh_mistral_model', model);
   const btn = $('analyze-btn');
+  const input = $('ai-prompt');
   btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span> Analyzing…';
-  setAiStatus('Analyzing…');
-  $('ai-result').classList.remove('show');
+  input.disabled = true;
+  setAiStatus(`Streaming · ${model}…`);
+  appendChatMsg('user', prompt);
+  input.value = '';
+  chatHistory.push({ role: 'user', content: prompt });
+  const bubble = appendChatMsg('assistant', '');
+  let full = '';
   try {
-    const data = await api('/api/analyze', {
+    const res = await fetch('/api/analyze', {
       method: 'POST',
-      body: JSON.stringify({ prompt, mistralKey: key, model }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: chatHistory, mistralKey: key, model }),
     });
-    $('ai-result').innerHTML = renderMarkdown(data.answer);
-    $('ai-result').classList.add('show');
-    setAiStatus(`Done · ${data.model}`);
-    showToast('Analysis ready', 'success');
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        for (const line of raw.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') continue;
+          try {
+            const chunk = JSON.parse(data);
+            if (chunk.error) throw new Error(chunk.error);
+            if (chunk.delta) {
+              full += chunk.delta;
+              bubble.textContent = full;
+              $('chat-log').scrollTop = $('chat-log').scrollHeight;
+            }
+          } catch (err) {
+            if (err.message !== '[DONE]') throw err;
+          }
+        }
+      }
+    }
+    bubble.innerHTML = renderMarkdown(full) || '<em>Empty response.</em>';
+    chatHistory.push({ role: 'assistant', content: full });
+    setAiStatus(`Done · ${model}`);
   } catch (err) {
+    bubble.textContent = `Error: ${err.message}`;
+    bubble.classList.add('error');
     setAiStatus('Failed');
     showToast(`Analysis failed: ${err.message}`, 'error');
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Analyze with Mistral';
+    input.disabled = false;
+    input.focus();
   }
 }
 
@@ -570,9 +595,12 @@ async function init() {
   showPage(location.hash.replace('#', ''));
 
   $('sync-btn').addEventListener('click', sync);
-  $('analyze-btn').addEventListener('click', analyze);
+  $('analyze-btn').addEventListener('click', sendChat);
   $('ai-prompt').addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') analyze();
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendChat();
+    }
   });
   $('prev-page').addEventListener('click', () => { state.page -= 1; loadWorkouts(); });
   $('next-page').addEventListener('click', () => { state.page += 1; loadWorkouts(); });
@@ -597,6 +625,7 @@ async function init() {
   if (me.profilePic && /^https:\/\//.test(me.profilePic)) {
     $('avatar').src = me.profilePic;
     $('avatar').classList.remove('hidden');
+    $('avatar-fallback').classList.add('hidden');
   }
   $('app').classList.remove('hidden');
   $('login-view').classList.add('hidden');

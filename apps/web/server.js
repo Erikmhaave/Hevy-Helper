@@ -202,11 +202,19 @@ async function syncUserData(session) {
 
 async function handleAnalyze(req, res, session) {
   const body = await readBody(req);
-  const prompt = String(body.prompt || '').slice(0, 4000);
   const mistralKey = String(body.mistralKey || '').trim();
   const model = String(body.model || config.mistralModel || 'mistral-small-latest').slice(0, 64);
-  if (!prompt) return sendJson(res, 400, { error: 'Prompt is required' });
+  const history = Array.isArray(body.messages)
+    ? body.messages
+        .slice(-30)
+        .map((m) => ({
+          role: m && m.role === 'assistant' ? 'assistant' : 'user',
+          content: String((m && m.content) || '').slice(0, 4000),
+        }))
+        .filter((m) => m.content)
+    : [];
   if (!mistralKey) return sendJson(res, 400, { error: 'Mistral API key is required' });
+  if (!history.length) return sendJson(res, 400, { error: 'Message is required' });
 
   const cached = getCached(session);
   if (!cached) return sendJson(res, 409, { error: 'Sync your Hevy data first' });
@@ -219,15 +227,16 @@ async function handleAnalyze(req, res, session) {
 
   const system = [
     'You are Hevy Helper, a concise strength-training coach.',
-    'You receive a JSON snapshot of the user\'s Hevy data (workouts, monthly trend, exercise progress, body measurements) plus their question.',
+    "You receive a JSON snapshot of the user's Hevy data (workouts, monthly trend, exercise progress, body measurements) plus the conversation so far, so answer follow-up questions in context.",
     'Answer in Markdown. Be specific: cite numbers from the data. Keep it focused and actionable.',
     'Weights are in kg. If data is missing or ambiguous, say so instead of inventing it.',
+    `Hevy data snapshot (JSON):\n${JSON.stringify(context)}`,
   ].join(' ');
 
-  const userContent = `User question:\n${prompt}\n\nHevy data snapshot (JSON):\n${JSON.stringify(context)}`;
+  const messages = [{ role: 'system', content: system }, ...history];
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90_000);
+  const timer = setTimeout(() => controller.abort(), 120_000);
   try {
     const resM = await fetch('https://api.mistral.ai/v1/chat/completions', {
       method: 'POST',
@@ -235,25 +244,61 @@ async function handleAnalyze(req, res, session) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${mistralKey}`,
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: userContent },
-        ],
-        temperature: 0.4,
-      }),
+      body: JSON.stringify({ model, messages, temperature: 0.4, stream: true }),
       signal: controller.signal,
     });
     if (!resM.ok) {
-      return sendJson(res, 502, { error: `Mistral request failed (HTTP ${resM.status})` });
+      const detail = await resM.text().catch(() => '');
+      return sendJson(res, 502, { error: `Mistral request failed (HTTP ${resM.status})${detail ? `: ${detail.slice(0, 200)}` : ''}` });
     }
-    const json = await resM.json();
-    const answer = json.choices?.[0]?.message?.content ?? '';
-    sendJson(res, 200, { answer, model: json.model ?? model, usage: json.usage ?? null });
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      ...SECURITY_HEADERS,
+    });
+    res.write(`data: ${JSON.stringify({ model })}\n\n`);
+    const reader = resM.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const finish = () => {
+      res.write('data: [DONE]\n\n');
+      res.end();
+    };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        for (const line of raw.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') {
+            finish();
+            return;
+          }
+          try {
+            const chunk = JSON.parse(data);
+            const delta = chunk.choices?.[0]?.delta?.content;
+            if (delta) res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+          } catch {
+            // ignore keep-alive comments
+          }
+        }
+      }
+    }
+    finish();
   } catch (err) {
     const msg = err.name === 'AbortError' ? 'Mistral request timed out' : 'Mistral request failed';
-    sendJson(res, 502, { error: msg });
+    if (!res.headersSent) {
+      sendJson(res, 502, { error: msg });
+    } else {
+      res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+      res.end();
+    }
   } finally {
     clearTimeout(timer);
   }
