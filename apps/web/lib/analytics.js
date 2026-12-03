@@ -83,10 +83,16 @@ export function computeOverview(workouts) {
     .map((s) => Number(s.rpe))));
   const avgRpe = rpeVals.length ? Math.round((rpeVals.reduce((s, r) => s + r, 0) / rpeVals.length) * 10) / 10 : null;
 
-  const spanDays = sorted.length > 1
-    ? Math.max(1, (new Date(sorted[sorted.length - 1].start_time) - new Date(sorted[0].start_time)) / 86_400_000)
-    : 1;
-  const workoutsPerWeek = Math.round((sorted.length / (spanDays / 7)) * 10) / 10;
+  const FREQ_WINDOW_DAYS = 183;
+  const nowT = Date.now();
+  const recentWorkouts = sorted.filter((w) => nowT - new Date(w.start_time).getTime() <= FREQ_WINDOW_DAYS * 86_400_000);
+  const freqSpanDays = recentWorkouts.length
+    ? Math.min(
+        FREQ_WINDOW_DAYS,
+        Math.max(7, (nowT - new Date(recentWorkouts[0].start_time).getTime()) / 86_400_000),
+      )
+    : FREQ_WINDOW_DAYS;
+  const workoutsPerWeek = Math.round((recentWorkouts.length / (freqSpanDays / 7)) * 10) / 10;
 
   const weekdayCount = new Array(7).fill(0);
   for (const w of sorted) {

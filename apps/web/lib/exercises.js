@@ -163,9 +163,15 @@ export function exerciseList(workouts) {
     const totalSets = sessions.reduce((s, x) => s + x.sets, 0);
     const totalReps = sessions.reduce((s, x) => s + x.reps, 0);
     const totalVolume = sessions.reduce((s, x) => s + x.volumeKg, 0);
-    const spanDays = sessions.length > 1
-      ? Math.max(1, (new Date(sessions[sessions.length - 1].date) - new Date(sessions[0].date)) / 86_400_000)
-      : 7;
+    const FREQ_WINDOW_DAYS = 183;
+    const nowT = Date.now();
+    const recentSessions = sessions.filter((s) => nowT - new Date(s.date + 'T00:00:00Z').getTime() <= FREQ_WINDOW_DAYS * 86_400_000);
+    const freqSpanDays = recentSessions.length
+      ? Math.min(
+          FREQ_WINDOW_DAYS,
+          Math.max(7, (nowT - new Date(recentSessions[0].date + 'T00:00:00Z').getTime()) / 86_400_000),
+        )
+      : FREQ_WINDOW_DAYS;
     const trend = trendFor(sessions, 'e1rmKg');
     const rpeVals = sessions.filter((s) => s.avgRpe != null).map((s) => s.avgRpe);
     out.push({
@@ -177,7 +183,7 @@ export function exerciseList(workouts) {
       reps: totalReps,
       volumeKg: Math.round(totalVolume),
       setsPerSession: sessions.length ? Math.round((totalSets / sessions.length) * 10) / 10 : 0,
-      frequencyPerWeek: round1(sessions.length / (spanDays / 7)),
+      frequencyPerWeek: round1(recentSessions.length / (freqSpanDays / 7)),
       avgRpe: rpeVals.length ? round1(rpeVals.reduce((s, r) => s + r, 0) / rpeVals.length) : null,
       bestWeightKg: round1(agg.bestWeightKg),
       bestReps: agg.bestReps,

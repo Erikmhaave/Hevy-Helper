@@ -174,9 +174,7 @@ export function analyzeExercises(workouts) {
       recommendation,
     });
   }
-  return result
-    .sort((a, b) => b.sessions - a.sessions || b.bestE1rmKg - a.bestE1rmKg)
-    .slice(0, 12);
+  return result.sort((a, b) => b.sessions - a.sessions || b.bestE1rmKg - a.bestE1rmKg);
 }
 
 export function analyzeLoad(workouts) {

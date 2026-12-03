@@ -88,7 +88,7 @@ function renderStats(o) {
     { label: 'This month', value: o.workoutsThisMonth, sub: `${fmtCompact(o.volumeThisMonthKg)} kg volume` },
     { label: 'Current streak', value: `${o.currentStreakDays} d`, sub: `longest: ${o.longestStreakDays} d` },
     { label: 'Total time', value: fmtHours(o.totalMinutes), sub: `avg ${fmtHours(o.avgDurationMin)} / session` },
-    { label: 'Frequency', value: `${o.workoutsPerWeek}/wk`, sub: `${o.consistencyPct}% of weeks trained` },
+    { label: 'Frequency (6 mo)', value: `${o.workoutsPerWeek}/wk`, sub: `${o.consistencyPct}% of weeks trained (all time)` },
     { label: 'Avg RPE', value: o.avgRpe ?? '—', sub: 'across all working sets' },
     { label: 'Last workout', value: o.lastWorkout ? fmtDate(o.lastWorkout) : '—', sub: o.currentStreakDays ? 'streak alive' : 'start a new streak' },
   ];
@@ -104,20 +104,20 @@ function renderWeekdayChart(weekdays) {
     el.innerHTML = emptyState('Sync to see which days you train most.');
     return;
   }
-  const W = 360, H = 230, PL = 36, PR = 8, PT = 14, PB = 28;
+  const W = 720, H = 230, PL = 48, PR = 12, PT = 20, PB = 32;
   const iw = W - PL - PR, ih = H - PT - PB;
   const max = Math.max(...data.map((d) => d.count), 1);
   const bw = iw / data.length;
   const bars = data
     .map((d, i) => {
       const h = Math.max(2, (d.count / max) * ih);
-      const x = PL + i * bw + bw * 0.2;
+      const x = PL + i * bw + bw * 0.15;
       const y = PT + ih - h;
-      const w = bw * 0.6;
+      const w = bw * 0.7;
       const cx = x + w / 2;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="#4ade80"><title>${d.label}: ${d.count} workouts</title></rect>
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#4ade80"><title>${d.label}: ${d.count} workouts</title></rect>
         <text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="9.5" fill="#98a1b3" text-anchor="middle">${d.count}</text>
-        <text x="${cx.toFixed(1)}" y="${H - 10}" font-size="10" fill="#626b7d" text-anchor="middle">${d.label}</text>`;
+        <text x="${cx.toFixed(1)}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="middle">${d.label}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}</svg>`;
@@ -205,7 +205,7 @@ function renderExerciseCards() {
             ${e.plateaued ? '<span class="plateau-flag" title="No meaningful est. 1RM progress in the last 6 sessions">plateau</span>' : ''}
           </div>
           <div class="ex-card-meta">
-            <span>${e.sessions} sessions</span>
+            <span>${e.sessions} sessions · ${e.frequencyPerWeek}/wk (6 mo)</span>
             <span>${fmtInt(e.sets)} sets · ${fmtInt(e.reps)} reps</span>
             <span>${fmtInt(e.volumeKg)} kg total</span>
             <span>best ${e.bestWeightKg} kg</span>
@@ -773,44 +773,6 @@ function renderLoad(load) {
         : `Your 7-day load is ${load.acwr}× your 4-week average — below 0.8 (Gabbett 2016). Fine during a deload, otherwise consider adding volume.`;
 }
 
-function renderMeasurementTrends(measurements) {
-  const el = $('measurement-trends');
-  if (!measurements?.length) {
-    el.innerHTML = emptyState('No body measurements logged in Hevy yet.');
-    return;
-  }
-  const fields = [...new Set(measurements.flatMap((m) => Object.entries(m)
-    .filter(([k, v]) => k !== 'date' && k !== 'id' && typeof v === 'number')
-    .map(([k]) => k)))];
-  const cards = [];
-  for (const f of fields) {
-    const series = measurements
-      .filter((m) => typeof m[f] === 'number')
-      .map((m) => ({ date: m.date, value: m[f] }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-    if (series.length < 2) continue;
-    const first = series[0].value;
-    const last = series[series.length - 1].value;
-    const change = Math.round((last - first) * 10) / 10;
-    const spanDays = Math.max(1, (new Date(series[series.length - 1].date) - new Date(series[0].date)) / 86_400_000);
-    const perWeek = Math.round(((last - first) / (spanDays / 7)) * 100) / 100;
-    const W = 320, H = 110, PL = 8, PR = 8, PT = 8, PB = 18;
-    const iw = W - PL - PR, ih = H - PT - PB;
-    const values = series.map((s) => s.value);
-    const lo = Math.min(...values);
-    const hi = Math.max(...values);
-    const span = hi - lo || 1;
-    const pts = series.map((s, i) => `${(PL + (i / (series.length - 1)) * iw).toFixed(1)},${(PT + ih - ((s.value - lo) / span) * ih).toFixed(1)}`).join(' ');
-    const trendTxt = change === 0 ? 'no change' : `${change > 0 ? '+' : ''}${change} total · ${perWeek > 0 ? '+' : ''}${perWeek}/wk`;
-    cards.push(`<div class="measure-chip trend-card">
-      <div class="m-label">${escapeHtml(f.replace(/_/g, ' '))} · ${series.length} entries</div>
-      <div class="m-value">${last} <span class="m-unit">${trendTxt}</span></div>
-      <svg viewBox="0 0 ${W} ${H}" class="trend-svg"><polyline points="${pts}" fill="none" stroke="#4ade80" stroke-width="2"/></svg>
-    </div>`);
-  }
-  el.innerHTML = cards.length ? cards.join('') : emptyState('Not enough entries yet for per-field trends (need at least 2 per field).');
-}
-
 async function loadProgress() {
   try {
     const p = await api('/api/progress');
@@ -853,7 +815,6 @@ function renderAll(overview, measurements) {
   exState.list = null;
   if (measurements) {
     renderMeasurements(measurements);
-    renderMeasurementTrends(measurements);
   }
   loadWorkouts();
   loadProgress();
