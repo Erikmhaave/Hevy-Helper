@@ -176,7 +176,77 @@ export function analyzeExercises(workouts) {
   }
   return result
     .sort((a, b) => b.sessions - a.sessions || b.bestE1rmKg - a.bestE1rmKg)
-    .slice(0, 8);
+    .slice(0, 12);
+}
+
+export function analyzeLoad(workouts) {
+  const daily = new Map();
+  for (const w of workouts) {
+    const date = w.start_time?.slice(0, 10);
+    if (!date) continue;
+    const stats = workoutLoad(w);
+    daily.set(date, (daily.get(date) ?? 0) + stats.loadKg);
+  }
+  const loadOn = (d) => daily.get(d.toISOString().slice(0, 10)) ?? 0;
+  const days = [];
+  const today = new Date();
+  for (let i = 27; i >= 0; i--) {
+    const d = new Date(today);
+    d.setUTCDate(d.getUTCDate() - i);
+    days.push(loadOn(d));
+  }
+  const acute = days.slice(-7).reduce((s, v) => s + v, 0);
+  const chronic = days.reduce((s, v) => s + v, 0) / 4;
+  const acwr = chronic > 0 ? Math.round((acute / chronic) * 100) / 100 : null;
+  const acwrZone = acwr == null ? 'no-data' : acwr < 0.8 ? 'undertraining' : acwr <= 1.3 ? 'optimal' : 'spike-risk';
+  const meanDaily = days.reduce((s, v) => s + v, 0) / days.length;
+  const sd = Math.sqrt(days.reduce((s, v) => s + (v - meanDaily) ** 2, 0) / days.length);
+  const monotony = sd > 0 ? Math.round((meanDaily / sd) * 100) / 100 : null;
+  const weeklyLoad = days.slice(-7).reduce((s, v) => s + v, 0);
+  const strain = monotony != null ? Math.round(weeklyLoad * monotony) : null;
+
+  const weeks = [];
+  const monday = new Date(today);
+  const dow = monday.getUTCDay() || 7;
+  monday.setUTCDate(monday.getUTCDate() - (dow - 1));
+  for (let wi = 11; wi >= 0; wi--) {
+    const wstart = new Date(monday);
+    wstart.setUTCDate(monday.getUTCDate() - wi * 7);
+    let volume = 0;
+    let sessions = 0;
+    for (let di = 0; di < 7; di++) {
+      const d = new Date(wstart);
+      d.setUTCDate(wstart.getUTCDate() + di);
+      const v = loadOn(d);
+      if (v > 0) sessions += 1;
+      volume += v;
+    }
+    weeks.push({ weekStart: wstart.toISOString().slice(0, 10), volumeKg: Math.round(volume), sessions });
+  }
+  return {
+    dailyLoad: days.map((v) => Math.round(v)),
+    acuteLoadKg: Math.round(acute),
+    chronicWeeklyKg: Math.round(chronic),
+    acwr,
+    acwrZone,
+    monotony,
+    strain,
+    weeklySeries: weeks,
+  };
+}
+
+function workoutLoad(workout) {
+  let load = 0;
+  for (const ex of workout.exercises ?? []) {
+    for (const set of ex.sets ?? []) {
+      const weight = Number(set.weight_kg) || 0;
+      const reps = Number(set.reps) || 0;
+      const rpe = Number(set.rpe);
+      const rpeFactor = Number.isFinite(rpe) && rpe > 0 ? 1 + (rpe - 7) * 0.05 : 1;
+      load += weight * reps * Math.max(0.7, rpeFactor);
+    }
+  }
+  return { loadKg: load };
 }
 
 export function computeProgress(workouts, measurements) {
@@ -184,5 +254,6 @@ export function computeProgress(workouts, measurements) {
     generatedAt: new Date().toISOString(),
     weight: analyzeWeight(measurements ?? []),
     exercises: analyzeExercises(workouts ?? []),
+    load: analyzeLoad(workouts ?? []),
   };
 }

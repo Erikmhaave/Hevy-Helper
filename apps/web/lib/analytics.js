@@ -11,6 +11,8 @@ export function workoutStats(workout) {
   let sets = 0;
   let reps = 0;
   let heaviest = 0;
+  let rpeSum = 0;
+  let rpeCount = 0;
   for (const ex of workout.exercises ?? []) {
     for (const set of ex.sets ?? []) {
       if (!WORKING_SET_TYPES.has(set.type)) continue;
@@ -18,12 +20,26 @@ export function workoutStats(workout) {
       volume += setVolume(set);
       reps += Number(set.reps) || 0;
       heaviest = Math.max(heaviest, Number(set.weight_kg) || 0);
+      const rpe = Number(set.rpe);
+      if (Number.isFinite(rpe) && rpe > 0) {
+        rpeSum += rpe;
+        rpeCount += 1;
+      }
     }
   }
   const start = new Date(workout.start_time);
   const end = new Date(workout.end_time);
   const durationMin = Number.isFinite(end - start) ? Math.round((end - start) / 60000) : null;
-  return { volumeKg: Math.round(volume), sets, reps, heaviestKg: heaviest, durationMin };
+  const densityKgPerMin = durationMin && durationMin > 0 ? volume / durationMin : null;
+  return {
+    volumeKg: Math.round(volume),
+    sets,
+    reps,
+    heaviestKg: heaviest,
+    durationMin,
+    avgRpe: rpeCount ? Math.round((rpeSum / rpeCount) * 10) / 10 : null,
+    densityKgPerMin: densityKgPerMin == null ? null : Math.round(densityKgPerMin * 10) / 10,
+  };
 }
 
 export function computeOverview(workouts) {
@@ -43,6 +59,58 @@ export function computeOverview(workouts) {
     streak += 1;
     cursor.setDate(cursor.getDate() - 1);
   }
+
+  let longestStreak = 0;
+  let run = 0;
+  let prev = null;
+  for (const d of [...days].sort()) {
+    if (prev != null) {
+      const gap = (new Date(d + 'T00:00:00Z') - new Date(prev + 'T00:00:00Z')) / 86_400_000;
+      run = gap === 1 ? run + 1 : 1;
+    } else {
+      run = 1;
+    }
+    longestStreak = Math.max(longestStreak, run);
+    prev = d;
+  }
+
+  const totalReps = sorted.reduce((s, w) => s + workoutStats(w).reps, 0);
+  const durations = sorted.map((w) => workoutStats(w).durationMin).filter((d) => d != null);
+  const totalMinutes = durations.reduce((s, d) => s + d, 0);
+  const avgDurationMin = durations.length ? Math.round(totalMinutes / durations.length) : null;
+  const rpeVals = sorted.flatMap((w) => (w.exercises ?? []).flatMap((ex) => (ex.sets ?? [])
+    .filter((s) => WORKING_SET_TYPES.has(s.type) && Number(s.rpe) > 0)
+    .map((s) => Number(s.rpe))));
+  const avgRpe = rpeVals.length ? Math.round((rpeVals.reduce((s, r) => s + r, 0) / rpeVals.length) * 10) / 10 : null;
+
+  const spanDays = sorted.length > 1
+    ? Math.max(1, (new Date(sorted[sorted.length - 1].start_time) - new Date(sorted[0].start_time)) / 86_400_000)
+    : 1;
+  const workoutsPerWeek = Math.round((sorted.length / (spanDays / 7)) * 10) / 10;
+
+  const weekdayCount = new Array(7).fill(0);
+  for (const w of sorted) {
+    const wd = new Date(w.start_time).getUTCDay();
+    if (Number.isFinite(wd)) weekdayCount[wd] += 1;
+  }
+  const weekdayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const weekdays = weekdayLabels.map((label, i) => ({ label, count: weekdayCount[i] }));
+
+  const weekKey = (iso) => {
+    const d = new Date(iso);
+    const day = d.getUTCDay() || 7;
+    const monday = new Date(d);
+    monday.setUTCDate(d.getUTCDate() - (day - 1));
+    return monday.toISOString().slice(0, 10);
+  };
+  const weeksWithTraining = new Set(sorted.map((w) => weekKey(w.start_time)));
+  let totalWeeks = 1;
+  if (sorted.length > 1) {
+    const firstWeek = weekKey(sorted[0].start_time);
+    const lastWeek = weekKey(sorted[sorted.length - 1].start_time);
+    totalWeeks = Math.max(1, Math.round(((new Date(lastWeek) - new Date(firstWeek)) / 7) / 86_400_000) + 1);
+  }
+  const consistencyPct = Math.min(100, Math.round((weeksWithTraining.size / totalWeeks) * 100));
 
   const byMonth = new Map();
   for (const w of sorted) {
@@ -100,6 +168,14 @@ export function computeOverview(workouts) {
     totalWorkouts: sorted.length,
     totalVolumeKg: Math.round(totalVolume),
     totalSets,
+    totalReps,
+    totalMinutes,
+    avgDurationMin,
+    avgRpe,
+    workoutsPerWeek,
+    consistencyPct,
+    longestStreakDays: longestStreak,
+    weekdays,
     workoutsThisMonth: thisMonth.length,
     volumeThisMonthKg: Math.round(monthVolume),
     currentStreakDays: streak,

@@ -7,6 +7,7 @@ import { authorizeUrl, exchangeCode, HevyClient } from './lib/hevy.js';
 import { SecureFileStore, JsonCache } from './lib/store.js';
 import { computeOverview, buildAiContext, workoutStats } from './lib/analytics.js';
 import { computeProgress } from './lib/progress.js';
+import { exerciseList, exerciseDetail, recentRecords } from './lib/exercises.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -414,7 +415,25 @@ const routes = {
   'GET /api/exercises': (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
-    sendJson(res, 200, { topExercises: computeOverview(cached.workouts).topExercises });
+    sendJson(res, 200, {
+      topExercises: computeOverview(cached.workouts).topExercises,
+      exercises: exerciseList(cached.workouts),
+    });
+  },
+
+  'GET /api/exercises/detail': (req, res, session, url) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const key = url.searchParams.get('key') || '';
+    const detail = exerciseDetail(cached.workouts, key);
+    if (!detail) return sendJson(res, 404, { error: 'Exercise not found' });
+    sendJson(res, 200, detail);
+  },
+
+  'GET /api/records': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    sendJson(res, 200, { records: recentRecords(cached.workouts, 8) });
   },
 
   'GET /api/progress': (req, res, session) => {
