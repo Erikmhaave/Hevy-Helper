@@ -8,6 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 </head>
 <body>
+  <div id="bg-glow" class="bg-glow" aria-hidden="true"></div>
   <div id="login-view" class="login-view hidden">
     <div class="login-card">
       <div class="logo">🏋️</div>
@@ -22,7 +23,7 @@
 
   <div id="app" class="app hidden">
     <header class="topbar">
-      <div class="brand">🏋️ Hevy Helper</div>
+      <div class="brand">🏋️ <span class="brand-text">Hevy Helper</span></div>
       <div class="topbar-right">
         <div class="sync-status" id="sync-status"></div>
         <button class="btn" id="sync-btn">⟳ Sync</button>
@@ -53,15 +54,14 @@
         <section class="page" id="page-home">
           <section class="stat-grid" id="stat-grid"></section>
 
-          <section class="grid-2">
-            <section class="card">
-              <h2>Monthly volume</h2>
-              <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
-            </section>
-            <section class="card">
-              <h2>Training by weekday</h2>
-              <div id="weekday-chart" class="chart"><div class="skeleton sk-180"></div></div>
-            </section>
+          <section class="card">
+            <h2>Monthly volume</h2>
+            <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
+          </section>
+
+          <section class="card">
+            <h2>Training by weekday</h2>
+            <div id="weekday-chart" class="chart"><div class="skeleton sk-180"></div></div>
           </section>
 
           <section class="grid-2">
@@ -189,11 +189,12 @@
             </div>
           </section>
         </section>
+
+        <footer class="footer-note">Hevy Helper · local-first · read-only Hevy OAuth · data cached on this device</footer>
       </main>
     </div>
   </div>
 
-  <footer class="footer-note">Hevy Helper · local-first · read-only Hevy OAuth · data cached on this device</footer>
   <script src="/app.js"></script>
 </body>
 </html>

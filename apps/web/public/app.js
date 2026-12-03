@@ -116,8 +116,8 @@ function renderWeekdayChart(weekdays) {
       const w = bw * 0.7;
       const cx = x + w / 2;
       return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#4ade80"><title>${d.label}: ${d.count} workouts</title></rect>
-        <text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="9.5" fill="#98a1b3" text-anchor="middle">${d.count}</text>
-        <text x="${cx.toFixed(1)}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="middle">${d.label}</text>`;
+        <text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="10.5" fill="#98a1b3" text-anchor="middle">${d.count}</text>
+        <text x="${cx.toFixed(1)}" y="${H - 16}" font-size="11" fill="#98a1b3" text-anchor="middle">${d.label}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}</svg>`;
@@ -333,7 +333,7 @@ function renderExerciseLineChart(el, series) {
     .map((t) => {
       const y = PT + ih - t * ih;
       return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(lo + t * (hi - lo)).toFixed(1)}</text>`;
+        <text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(lo + t * (hi - lo)).toFixed(1)}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}
@@ -360,7 +360,7 @@ function renderVolumeChart(monthly) {
       const y = PT + ih - t * ih;
       const v = max * t;
       return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${fmtCompact(v)}</text>`;
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${fmtCompact(v)}</text>`;
     })
     .join('');
   const bars = data
@@ -371,14 +371,14 @@ function renderVolumeChart(monthly) {
       const w = bw * 0.7;
       const cx = (x + w / 2).toFixed(1);
       return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#7c9bff"><title>${escapeHtml(d.month)}: ${fmtInt(d.volumeKg)} kg, ${d.workouts} workouts</title></rect>
-        <text x="${cx}" y="${(y - 5).toFixed(1)}" font-size="9.5" fill="#98a1b3" text-anchor="middle">${fmtCompact(d.volumeKg)}</text>
-        <text x="${cx}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="middle">${escapeHtml(d.month.slice(5))}</text>`;
+        <text x="${cx}" y="${(y - 5).toFixed(1)}" font-size="10.5" fill="#98a1b3" text-anchor="middle">${fmtCompact(d.volumeKg)}</text>
+        <text x="${cx}" y="${H - 16}" font-size="11" fill="#98a1b3" text-anchor="middle">${escapeHtml(d.month.slice(5))}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}${bars}
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Volume (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Month</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Volume (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Month</text>
   </svg>`;
 }
 
@@ -558,7 +558,7 @@ function renderMeasurements(measurements) {
     .map((t) => {
       const y = PT + ih - t * ih;
       return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
     })
     .join('');
   chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
@@ -567,8 +567,8 @@ function renderMeasurements(measurements) {
     ${series.map((m, i) => `<circle class="chart-dot" data-tip="${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg" cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Date</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Date</text>
   </svg>`;
 }
 
@@ -608,7 +608,7 @@ function renderWeightProgress(w) {
     .map((t) => {
       const y = PT + ih - t * ih;
       return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
     })
     .join('');
   chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
@@ -618,8 +618,8 @@ function renderWeightProgress(w) {
     ${series.map((s, i) => `<circle class="chart-dot" data-tip="${escapeHtml(s.date)}: ${s.weightKg} kg" cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">+12w projection</text>
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Date</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Date</text>
   </svg>`;
 }
 
@@ -698,7 +698,7 @@ function renderExerciseChart(el, e) {
     .map((k) => {
       const y = PT + ih - k * ih;
       return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(min + k * (max - min)).toFixed(1)}</text>`;
+        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(min + k * (max - min)).toFixed(1)}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
@@ -708,8 +708,8 @@ function renderExerciseChart(el, e) {
     ${series.map((s, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(s.v).toFixed(1)}" r="4" fill="#7c9bff"><title>${escapeHtml(s.date)}: ${s.v} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">${escapeHtml(series[series.length - 1].date)} +12w</text>
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="#626b7d" text-anchor="middle">Date</text>
+    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Date</text>
   </svg>`;
 }
 
@@ -761,7 +761,7 @@ function renderLoad(load) {
   chartEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${[0, 0.5, 1].map((t) => {
       const y = PT + ih - t * ih;
-      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/><text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${fmtCompact(max * t)}</text>`;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/><text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${fmtCompact(max * t)}</text>`;
     }).join('')}
     ${bars}
   </svg>`;
@@ -927,6 +927,40 @@ function setAiStatus(msg) {
   $('ai-status').textContent = msg;
 }
 
+function initInteractiveBackground() {
+  const finePointer = window.matchMedia?.('(pointer: fine)').matches;
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const glow = $('bg-glow');
+  if (glow && finePointer && !reducedMotion) {
+    let tx = window.innerWidth / 2;
+    let ty = window.innerHeight * 0.3;
+    let x = tx;
+    let y = ty;
+    let raf = null;
+    const loop = () => {
+      raf = requestAnimationFrame(() => {
+        x += (tx - x) * 0.08;
+        y += (ty - y) * 0.08;
+        glow.style.setProperty('--gx', `${x.toFixed(0)}px`);
+        glow.style.setProperty('--gy', `${y.toFixed(0)}px`);
+        raf = Math.abs(tx - x) + Math.abs(ty - y) > 0.5 ? requestAnimationFrame(loop) : null;
+      });
+    };
+    window.addEventListener('pointermove', (e) => {
+      tx = e.clientX;
+      ty = e.clientY;
+      if (!raf) loop();
+    });
+  }
+  document.addEventListener('pointermove', (e) => {
+    const card = e.target?.closest?.('.card');
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    card.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+    card.style.setProperty('--my', `${e.clientY - rect.top}px`);
+  });
+}
+
 async function init() {
   const authError = new URLSearchParams(location.search).get('auth_error');
   if (authError) {
@@ -1023,4 +1057,5 @@ async function init() {
   }
 }
 
+initInteractiveBackground();
 init();
