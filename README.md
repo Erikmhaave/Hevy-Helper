@@ -18,8 +18,10 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
   so reopening the app costs zero Hevy calls. The global limit is 1,000 requests / 5 min per IP,
   so ~400 workouts ≈ 40 calls on a cold sync and near-zero afterwards. HTTP 429 responses are
   retried with backoff.
-- **Stats & history** — total volume, monthly trend chart, current streak, top exercises with
-  best weight / estimated 1RM, searchable workout history, body-weight chart.
+- **Stats & history** — total volume, monthly trend chart, weekday distribution, current and longest
+  streak, total time / avg duration / frequency / consistency / avg RPE, top exercises with best weight /
+  estimated 1RM, searchable workout history with per-exercise session stats (volume, top set, est. 1RM,
+  density, avg RPE), body-weight chart, and per-field trends for every logged body measurement.
 - **AI Coach** — sends a compact JSON snapshot of your data plus your question to the Mistral
   Chat Completions API. Your Mistral key is kept in the browser's `localStorage` and sent only
   in the `Authorization` header of each chat request (never in the request body); the server
@@ -64,6 +66,15 @@ The Progress section is computed locally from your cached data (no extra Hevy ca
   Lombardi (1989) formulas (valid ≤ 12 reps; LeSuer et al. 1997, *J. Strength Cond. Res.*), trend of
   est. 1RM over time, projections, and a double-progression recommendation (add ~2.5 kg when the top
   set reaches 12 reps).
+- **Exercise library (Exercises tab):** browse every exercise with sessions, sets, reps, volume,
+  frequency, avg RPE, best set / best weight / best est. 1RM, PR history, plateau detection (no
+  meaningful est. 1RM progress over the last 6 sessions), per-session history chart (top-set reps for
+  bodyweight work) and a full session log. Sort by volume, sessions, best weight, best est. 1RM,
+  recency or improvement rate.
+- **Training load:** RPE-weighted daily tonnage, weekly volume chart, acute:chronic workload ratio
+  (ACWR, 7-day vs 28-day average — Gabbett 2016, *Br J Sports Med*; 0.8–1.3 is the low-risk range),
+  and Foster monotony & strain (daily load mean/SD and weekly load × monotony — Foster 2001,
+  *Unexplained Underperformance in Athletes*).
 
 References: Wishnofsky (1958) *Am J Clin Nutr*; Hall et al. (2011) *Lancet* 378:826–837; Mifflin &
 St Jeor (1990) *Am J Clin Nutr* 51:241–247 (BMR, if you extend it); Frankenfield et al. (2005)

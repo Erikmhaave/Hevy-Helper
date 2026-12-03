@@ -44,7 +44,7 @@ function fmtCompact(n) {
   return String(Math.round(n));
 }
 
-const PAGES = ['home', 'history', 'measurements', 'progress', 'ai'];
+const PAGES = ['home', 'history', 'exercises', 'measurements', 'progress', 'ai'];
 
 function showPage(name) {
   if (!PAGES.includes(name)) name = 'home';
@@ -56,6 +56,7 @@ function showPage(name) {
   });
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('hidden', p.id !== `page-${name}`));
   if (name === 'history') loadWorkouts();
+  if (name === 'exercises') loadExerciseBrowser();
   if (name === 'progress') loadProgress();
   if (location.hash !== `#${name}`) history.pushState(null, '', `#${name}`);
 }
@@ -72,20 +73,275 @@ function fmtDateTime(iso) {
   return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+function fmtHours(min) {
+  if (!min) return '—';
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return h ? `${fmtInt(h)}h ${m}m` : `${m}m`;
+}
+
 function renderStats(o) {
+  const since = o.firstWorkout ? `since ${fmtDate(o.firstWorkout)}` : '';
   const stats = [
-    { label: 'Workouts', value: fmtInt(o.totalWorkouts), sub: o.trainingSince ? `since ${fmtDate(o.trainingSince)}` : '' },
-    { label: 'Total volume', value: `${fmtInt(o.totalVolumeKg)} kg`, sub: `${fmtInt(o.totalSets)} sets` },
-    { label: 'This month', value: o.workoutsThisMonth, sub: `${fmtInt(o.volumeThisMonthKg)} kg volume` },
-    { label: 'Streak', value: `${o.currentStreakDays} days`, sub: `last: ${fmtDate(o.lastWorkout)}` },
+    { label: 'Workouts', value: fmtInt(o.totalWorkouts), sub: since },
+    { label: 'Total volume', value: `${fmtCompact(o.totalVolumeKg)} kg`, sub: `${fmtInt(o.totalSets)} sets · ${fmtInt(o.totalReps)} reps` },
+    { label: 'This month', value: o.workoutsThisMonth, sub: `${fmtCompact(o.volumeThisMonthKg)} kg volume` },
+    { label: 'Current streak', value: `${o.currentStreakDays} d`, sub: `longest: ${o.longestStreakDays} d` },
+    { label: 'Total time', value: fmtHours(o.totalMinutes), sub: `avg ${fmtHours(o.avgDurationMin)} / session` },
+    { label: 'Frequency', value: `${o.workoutsPerWeek}/wk`, sub: `${o.consistencyPct}% of weeks trained` },
+    { label: 'Avg RPE', value: o.avgRpe ?? '—', sub: 'across all working sets' },
+    { label: 'Last workout', value: o.lastWorkout ? fmtDate(o.lastWorkout) : '—', sub: o.currentStreakDays ? 'streak alive' : 'start a new streak' },
   ];
   $('stat-grid').innerHTML = stats
     .map((s) => `<div class="stat"><div class="label">${s.label}</div><div class="value">${s.value}</div><div class="sub">${s.sub}</div></div>`)
     .join('');
 }
 
+function renderWeekdayChart(weekdays) {
+  const el = $('weekday-chart');
+  const data = weekdays ?? [];
+  if (!data.length) {
+    el.innerHTML = emptyState('Sync to see which days you train most.');
+    return;
+  }
+  const W = 360, H = 230, PL = 36, PR = 8, PT = 14, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const max = Math.max(...data.map((d) => d.count), 1);
+  const bw = iw / data.length;
+  const bars = data
+    .map((d, i) => {
+      const h = Math.max(2, (d.count / max) * ih);
+      const x = PL + i * bw + bw * 0.2;
+      const y = PT + ih - h;
+      const w = bw * 0.6;
+      const cx = x + w / 2;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="#4ade80"><title>${d.label}: ${d.count} workouts</title></rect>
+        <text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="9.5" fill="#98a1b3" text-anchor="middle">${d.count}</text>
+        <text x="${cx.toFixed(1)}" y="${H - 10}" font-size="10" fill="#626b7d" text-anchor="middle">${d.label}</text>`;
+    })
+    .join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}</svg>`;
+}
+
+async function loadRecords() {
+  const el = $('records-list');
+  try {
+    const data = await api('/api/records');
+    if (!data.records.length) {
+      el.innerHTML = emptyState('No PRs yet — sync and start lifting.');
+      return;
+    }
+    el.innerHTML = data.records
+      .map((r) => {
+        const what =
+          r.type === 'weight' ? `new best weight ${r.value} kg × ${r.reps}`
+          : r.type === 'reps' ? `new best reps ${r.value} × ${r.weightKg} kg`
+          : `new best est. 1RM ${r.value} kg (${r.weightKg} kg × ${r.reps})`;
+        return `<div class="recent-item"><span class="recent-title">${escapeHtml(r.exercise)}</span><span class="recent-meta">${escapeHtml(what)}</span><span class="recent-date">${fmtDate(r.date)}</span></div>`;
+      })
+      .join('');
+  } catch {
+    el.innerHTML = emptyState('Sync your data to see your PRs.');
+  }
+}
+
 function emptyState(msg) {
   return `<div class="empty">${escapeHtml(msg)}</div>`;
+}
+
+function est1rm(weightKg, reps) {
+  const w = Number(weightKg) || 0;
+  const r = Number(reps) || 0;
+  if (!(w > 0) || r < 1 || r > 12) return null;
+  const epley = w * (1 + r / 30);
+  const brzycki = (w * 36) / (37 - r);
+  const lombardi = w * Math.pow(r, 0.1);
+  return Math.round(((epley + brzycki + lombardi) / 3) * 10) / 10;
+}
+
+const exState = { query: '', sort: 'volume', list: null };
+
+async function loadExerciseBrowser(force = false) {
+  const el = $('exercise-browser');
+  if (!force && exState.list) return renderExerciseCards();
+  el.innerHTML = '<div class="skeleton sk-200"></div>';
+  try {
+    const data = await api('/api/exercises');
+    exState.list = data.exercises ?? [];
+  } catch (err) {
+    el.innerHTML = emptyState(`Could not load exercises: ${err.message}`);
+    return;
+  }
+  renderExerciseCards();
+}
+
+function sortExercises(list) {
+  const sorted = [...list];
+  switch (exState.sort) {
+    case 'sessions': sorted.sort((a, b) => b.sessions - a.sessions); break;
+    case 'bestWeight': sorted.sort((a, b) => (b.bestWeightKg || 0) - (a.bestWeightKg || 0)); break;
+    case 'bestE1rm': sorted.sort((a, b) => (b.bestE1rmKg || 0) - (a.bestE1rmKg || 0)); break;
+    case 'recent': sorted.sort((a, b) => (b.lastDone || '').localeCompare(a.lastDone || '')); break;
+    case 'trend': sorted.sort((a, b) => (b.trendSlopeKgPerWeek ?? -99) - (a.trendSlopeKgPerWeek ?? -99)); break;
+    default: sorted.sort((a, b) => b.volumeKg - a.volumeKg);
+  }
+  return sorted;
+}
+
+function renderExerciseCards() {
+  const el = $('exercise-browser');
+  const q = exState.query.toLowerCase();
+  const list = sortExercises(exState.list ?? []).filter((e) => !q || (e.title || '').toLowerCase().includes(q));
+  if (!list.length) {
+    el.innerHTML = emptyState(exState.query ? `No exercises match “${exState.query}”.` : 'No exercises yet — sync to load your history.');
+    return;
+  }
+  el.innerHTML = list
+    .map(
+      (e) => `<div class="ex-card" data-key="${escapeHtml(e.key)}" data-open="0">
+        <div class="ex-card-head" role="button" tabindex="0" aria-label="Expand exercise details">
+          <div class="ex-card-title">
+            <span class="ex-name">${escapeHtml(e.title)}</span>
+            ${e.plateaued ? '<span class="plateau-flag" title="No meaningful est. 1RM progress in the last 6 sessions">plateau</span>' : ''}
+          </div>
+          <div class="ex-card-meta">
+            <span>${e.sessions} sessions</span>
+            <span>${fmtInt(e.sets)} sets · ${fmtInt(e.reps)} reps</span>
+            <span>${fmtInt(e.volumeKg)} kg total</span>
+            <span>best ${e.bestWeightKg} kg</span>
+            <span>est. 1RM ${e.bestE1rmKg} kg</span>
+            <span>last ${fmtDate(e.lastDone)}</span>
+          </div>
+          <span class="chevron">›</span>
+        </div>
+        <div class="ex-card-body hidden"><div class="skeleton sk-120"></div></div>
+      </div>`,
+    )
+    .join('');
+  el.querySelectorAll('.ex-card-head').forEach((head) => {
+    const toggle = async () => {
+      const card = head.parentElement;
+      const body = card.querySelector('.ex-card-body');
+      if (card.dataset.open === '1') {
+        card.dataset.open = '0';
+        body.classList.add('hidden');
+        return;
+      }
+      card.dataset.open = '1';
+      body.classList.remove('hidden');
+      if (!body.dataset.loaded) {
+        try {
+          const detail = await api(`/api/exercises/detail?key=${encodeURIComponent(card.dataset.key)}`);
+          renderExerciseDetail(body, detail);
+          body.dataset.loaded = '1';
+        } catch (err) {
+          body.innerHTML = emptyState(`Could not load details: ${err.message}`);
+        }
+      }
+    };
+    head.addEventListener('click', toggle);
+    head.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        toggle();
+      }
+    });
+  });
+}
+
+function trendLabel(trend) {
+  if (!trend || trend.slopeKgPerWeek == null) return 'insufficient data';
+  const arrow = trend.slopeKgPerWeek > 0 ? '+' : '';
+  return `${arrow}${trend.slopeKgPerWeek} kg/wk${trend.r2 != null ? ` (R² ${trend.r2})` : ''}`;
+}
+
+function renderExerciseDetail(el, d) {
+  const chips = [
+    { l: 'Sessions', v: d.sessions.length },
+    { l: 'Best weight', v: `${d.bestWeightKg} kg` },
+    { l: 'Best est. 1RM', v: `${d.bestE1rmKg} kg` },
+    { l: 'Trend', v: trendLabel(d.trend) },
+  ];
+  const proj = (d.projection ?? [])
+    .map((p) => `<span class="proj-chip">+${p.weeks}w <strong>${p.e1rmKg} kg</strong></span>`)
+    .join('');
+  const prs = (d.prs ?? []).length
+    ? `<div class="subhead">PR history (latest first)</div><div class="pr-list">${d.prs
+        .map(
+          (p) => `<div class="pr-item">
+            <span>${p.type === 'weight' ? `Weight PR: ${p.value} kg × ${p.reps}` : p.type === 'reps' ? `Rep PR: ${p.value} reps × ${p.weightKg} kg` : `Est. 1RM PR: ${p.value} kg (${p.weightKg} kg × ${p.reps})`}</span>
+            <span class="recent-date">${fmtDate(p.date)}</span>
+          </div>`,
+        )
+        .join('')}</div>`
+    : '';
+  const rows = d.sessions
+    .slice()
+    .reverse()
+    .map(
+      (s) => `<tr${s.isPr ? ' class="pr-row"' : ''}>
+        <td>${fmtDate(s.date)}${s.isPr ? ' <span class="pr-badge">PR</span>' : ''}</td>
+        <td>${s.topSet ? `${s.topSet.weightKg} kg × ${s.topSet.reps}` : '—'}</td>
+        <td>${s.e1rmKg ? `${s.e1rmKg} kg` : '—'}</td>
+        <td>${fmtInt(s.volumeKg)} kg</td>
+        <td>${s.sets}</td>
+        <td>${s.reps}</td>
+        <td>${s.avgRpe ?? '—'}</td>
+      </tr>`,
+    )
+    .join('');
+  el.innerHTML = `
+    <div class="pc-stats">
+      ${chips.map((c) => `<div class="pc-stat"><span class="pc-label">${c.l}</span><span class="pc-value">${c.v}</span></div>`).join('')}
+    </div>
+    ${d.recommendation ? `<div class="pc-goal">${escapeHtml(d.recommendation)}</div>` : ''}
+    ${proj ? `<div class="pc-proj">${proj}</div>` : ''}
+    <div class="subhead">${(d.e1rmSeries ?? []).length >= 2 ? 'Est. 1RM per session' : 'Top-set reps per session'}</div>
+    <div class="chart ex-chart"></div>
+    ${prs}
+    <div class="subhead">Session log</div>
+    <div class="table-scroll">
+      <table class="set-table">
+        <thead><tr><th>Date</th><th>Top set</th><th>Est. 1RM</th><th>Volume</th><th>Sets</th><th>Reps</th><th>Avg RPE</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+  const series = (d.e1rmSeries ?? []).length >= 2
+    ? d.e1rmSeries.map((p) => ({ date: p.date, v: p.e1rmKg }))
+    : (d.repsSeries ?? []).map((p) => ({ date: p.date, v: p.reps }));
+  renderExerciseLineChart(el.querySelector('.ex-chart'), series);
+}
+
+function renderExerciseLineChart(el, series) {
+  const pts = (series ?? []).slice();
+  if (pts.length < 2) {
+    el.innerHTML = emptyState('Not enough sessions yet to chart this exercise.');
+    return;
+  }
+  const W = 720, H = 200, PL = 46, PR = 12, PT = 14, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const values = pts.map((p) => p.v);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const pad = Math.max(1, (max - min) * 0.1);
+  const lo = min - pad;
+  const hi = max + pad;
+  const sx = (i) => PL + (i / (pts.length - 1)) * iw;
+  const sy = (v) => PT + ih - ((v - lo) / (hi - lo)) * ih;
+  const line = pts.map((p, i) => `${sx(i).toFixed(1)},${sy(p.v).toFixed(1)}`).join(' ');
+  const grid = [0, 0.5, 1]
+    .map((t) => {
+      const y = PT + ih - t * ih;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+        <text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${(lo + t * (hi - lo)).toFixed(1)}</text>`;
+    })
+    .join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}
+    <polyline points="${line}" fill="none" stroke="#7c9bff" stroke-width="2"/>
+    ${pts.map((p, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(p.v).toFixed(1)}" r="4" fill="#7c9bff"><title>${escapeHtml(p.date)}: ${p.v}</title></circle>`).join('')}
+    <text x="${PL}" y="${H - 10}" font-size="10" fill="#98a1b3">${escapeHtml(pts[0].date)}</text>
+    <text x="${W - PR}" y="${H - 10}" font-size="10" fill="#98a1b3" text-anchor="end">${escapeHtml(pts[pts.length - 1].date)}</text>
+  </svg>`;
 }
 
 function renderVolumeChart(monthly) {
@@ -155,7 +411,7 @@ async function loadRecent() {
       .map(
         (w) => `<a class="recent-item" href="#history">
           <span class="recent-title">${escapeHtml(w.title || 'Workout')}</span>
-          <span class="recent-meta">${w.stats.sets} sets · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${w.stats.durationMin} min` : ''}</span>
+          <span class="recent-meta">${w.stats.sets} sets · ${fmtInt(w.stats.reps)} reps · ${fmtInt(w.stats.volumeKg)} kg${w.stats.avgRpe ? ` · RPE ${w.stats.avgRpe}` : ''}</span>
           <span class="recent-date">${fmtDateTime(w.start_time)}</span>
         </a>`,
       )
@@ -194,7 +450,7 @@ async function loadWorkouts() {
         (w) => `<div class="workout-item" data-id="${escapeHtml(w.id)}">
         <div class="workout-head" role="button" tabindex="0" aria-label="Toggle workout details">
           <span class="workout-title">${escapeHtml(w.title || 'Workout')}</span>
-          <span class="workout-summary">${w.stats.sets} sets · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${w.stats.durationMin} min` : ''}</span>
+          <span class="workout-summary">${w.stats.sets} sets · ${fmtInt(w.stats.reps)} reps · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${fmtHours(w.stats.durationMin)}` : ''}${w.stats.avgRpe ? ` · RPE ${w.stats.avgRpe}` : ''}${w.stats.densityKgPerMin ? ` · ${w.stats.densityKgPerMin} kg/min` : ''}</span>
           <span class="workout-date">${fmtDateTime(w.start_time)}</span>
           <span class="chevron">›</span>
         </div>
@@ -227,6 +483,25 @@ function rpeCell(rpe) {
 function renderWorkoutDetail(w) {
   return (w.exercises || [])
     .map((ex) => {
+      const workingSets = (ex.sets || []).filter((s) => s.type !== 'warmup');
+      let exVolume = 0;
+      let exReps = 0;
+      let topSet = null;
+      for (const s of workingSets) {
+        const weight = Number(s.weight_kg) || 0;
+        const r = Number(s.reps) || 0;
+        exVolume += weight * r;
+        exReps += r;
+        if (!topSet || weight > topSet.weight) topSet = { weight, reps: r };
+      }
+      const e1rm = topSet ? est1rm(topSet.weight, topSet.reps) : null;
+      const chips = [
+        `${fmtInt(Math.round(exVolume))} kg`,
+        `${workingSets.length} sets`,
+        `${exReps} reps`,
+        topSet ? `top ${topSet.weight} kg × ${topSet.reps}` : null,
+        e1rm ? `est. 1RM ${e1rm} kg` : null,
+      ].filter(Boolean);
       const rows = (ex.sets || [])
         .map((s, i) => {
           const badge = s.type && s.type !== 'normal' ? ` <span class="set-type">${escapeHtml(s.type)}</span>` : '';
@@ -240,6 +515,7 @@ function renderWorkoutDetail(w) {
         .join('');
       return `<div class="exercise-block">
         <div class="ex-title">${escapeHtml(ex.title)}</div>
+        <div class="ex-chips">${chips.map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join('')}</div>
         <table class="set-table">
           <thead><tr><th>Set</th><th>Weight</th><th>Reps</th><th>RPE</th></tr></thead>
           <tbody>${rows}</tbody>
@@ -437,11 +713,110 @@ function renderExerciseChart(el, e) {
   </svg>`;
 }
 
+const ACWR_ZONES = {
+  'no-data': { label: 'Not enough data', cls: '' },
+  undertraining: { label: 'Undertraining', cls: 'zone-warn' },
+  optimal: { label: 'Optimal range', cls: 'zone-ok' },
+  'spike-risk': { label: 'Spike — injury-risk range', cls: 'zone-bad' },
+};
+
+function renderLoad(load) {
+  const chipsEl = $('load-chips');
+  const chartEl = $('load-weeks-chart');
+  const noteEl = $('load-interpretation');
+  if (!load || load.acwr == null) {
+    chipsEl.innerHTML = emptyState('Log a few more workouts to compute training load.');
+    chartEl.innerHTML = '';
+    noteEl.textContent = '';
+    return;
+  }
+  const zone = ACWR_ZONES[load.acwrZone] ?? ACWR_ZONES.optimal;
+  const chips = [
+    { l: 'Acute load (7d)', v: `${fmtInt(load.acuteLoadKg)} kg` },
+    { l: 'Chronic load (4wk avg)', v: `${fmtInt(load.chronicWeeklyKg)} kg/wk` },
+    { l: 'ACWR (acute:chronic workload ratio)', v: `${load.acwr} — ${zone.label}`, zone: zone.cls },
+    { l: 'Monotony', v: load.monotony ?? '—', sub: 'high (>2) = same load daily' },
+    { l: 'Strain', v: load.strain != null ? fmtInt(load.strain) : '—', sub: 'weekly load × monotony' },
+  ];
+  chipsEl.innerHTML = chips
+    .map((c) => `<div class="measure-chip ${c.zone ?? ''}"><div class="m-label">${escapeHtml(c.l)}</div><div class="m-value">${escapeHtml(String(c.v))}</div>${c.sub ? `<div class="m-sub">${escapeHtml(c.sub)}</div>` : ''}</div>`)
+    .join('');
+
+  const data = load.weeklySeries ?? [];
+  const W = 720, H = 220, PL = 48, PR = 12, PT = 16, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const max = Math.max(...data.map((d) => d.volumeKg), 1);
+  const bw = iw / data.length;
+  const bars = data
+    .map((d, i) => {
+      const h = Math.max(2, (d.volumeKg / max) * ih);
+      const x = PL + i * bw + bw * 0.15;
+      const y = PT + ih - h;
+      const w = bw * 0.7;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#fbbf24"><title>Week of ${d.weekStart}: ${fmtInt(d.volumeKg)} kg across ${d.sessions} sessions</title></rect>
+        <text x="${(x + w / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="9" fill="#98a1b3" text-anchor="middle">${d.volumeKg ? fmtCompact(d.volumeKg) : ''}</text>
+        <text x="${(x + w / 2).toFixed(1)}" y="${H - 12}" font-size="9" fill="#626b7d" text-anchor="middle">${d.weekStart.slice(5)}</text>`;
+    })
+    .join('');
+  chartEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    ${[0, 0.5, 1].map((t) => {
+      const y = PT + ih - t * ih;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/><text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="10" fill="#626b7d" text-anchor="end">${fmtCompact(max * t)}</text>`;
+    }).join('')}
+    ${bars}
+  </svg>`;
+  noteEl.textContent =
+    load.acwrZone === 'optimal'
+      ? `Your 7-day load is ${load.acwr}× your 4-week average — inside the 0.8–1.3 'sweet spot' associated with lower injury risk (Gabbett 2016).`
+      : load.acwrZone === 'spike-risk'
+        ? `Your 7-day load is ${load.acwr}× your 4-week average — above 1.3, the range where spike in load is associated with higher injury risk (Gabbett 2016). Consider a lighter week.`
+        : `Your 7-day load is ${load.acwr}× your 4-week average — below 0.8 (Gabbett 2016). Fine during a deload, otherwise consider adding volume.`;
+}
+
+function renderMeasurementTrends(measurements) {
+  const el = $('measurement-trends');
+  if (!measurements?.length) {
+    el.innerHTML = emptyState('No body measurements logged in Hevy yet.');
+    return;
+  }
+  const fields = [...new Set(measurements.flatMap((m) => Object.entries(m)
+    .filter(([k, v]) => k !== 'date' && k !== 'id' && typeof v === 'number')
+    .map(([k]) => k)))];
+  const cards = [];
+  for (const f of fields) {
+    const series = measurements
+      .filter((m) => typeof m[f] === 'number')
+      .map((m) => ({ date: m.date, value: m[f] }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (series.length < 2) continue;
+    const first = series[0].value;
+    const last = series[series.length - 1].value;
+    const change = Math.round((last - first) * 10) / 10;
+    const spanDays = Math.max(1, (new Date(series[series.length - 1].date) - new Date(series[0].date)) / 86_400_000);
+    const perWeek = Math.round(((last - first) / (spanDays / 7)) * 100) / 100;
+    const W = 320, H = 110, PL = 8, PR = 8, PT = 8, PB = 18;
+    const iw = W - PL - PR, ih = H - PT - PB;
+    const values = series.map((s) => s.value);
+    const lo = Math.min(...values);
+    const hi = Math.max(...values);
+    const span = hi - lo || 1;
+    const pts = series.map((s, i) => `${(PL + (i / (series.length - 1)) * iw).toFixed(1)},${(PT + ih - ((s.value - lo) / span) * ih).toFixed(1)}`).join(' ');
+    const trendTxt = change === 0 ? 'no change' : `${change > 0 ? '+' : ''}${change} total · ${perWeek > 0 ? '+' : ''}${perWeek}/wk`;
+    cards.push(`<div class="measure-chip trend-card">
+      <div class="m-label">${escapeHtml(f.replace(/_/g, ' '))} · ${series.length} entries</div>
+      <div class="m-value">${last} <span class="m-unit">${trendTxt}</span></div>
+      <svg viewBox="0 0 ${W} ${H}" class="trend-svg"><polyline points="${pts}" fill="none" stroke="#4ade80" stroke-width="2"/></svg>
+    </div>`);
+  }
+  el.innerHTML = cards.length ? cards.join('') : emptyState('Not enough entries yet for per-field trends (need at least 2 per field).');
+}
+
 async function loadProgress() {
   try {
     const p = await api('/api/progress');
     renderWeightProgress(p.weight);
     renderExerciseProgress(p.exercises);
+    renderLoad(p.load);
   } catch {
     $('weight-progress').innerHTML = emptyState('Sync your data to load progress.');
   }
@@ -471,9 +846,15 @@ async function sync() {
 function renderAll(overview, measurements) {
   renderStats(overview);
   renderVolumeChart(overview.monthly);
+  renderWeekdayChart(overview.weekdays);
   renderTopExercises(overview.topExercises);
   loadRecent();
-  if (measurements) renderMeasurements(measurements);
+  loadRecords();
+  exState.list = null;
+  if (measurements) {
+    renderMeasurements(measurements);
+    renderMeasurementTrends(measurements);
+  }
   loadWorkouts();
   loadProgress();
 }
@@ -610,6 +991,18 @@ async function init() {
   showPage(location.hash.replace('#', ''));
 
   $('sync-btn').addEventListener('click', sync);
+  let exSearchTimer;
+  $('exercise-search').addEventListener('input', (e) => {
+    clearTimeout(exSearchTimer);
+    exSearchTimer = setTimeout(() => {
+      exState.query = e.target.value;
+      renderExerciseCards();
+    }, 200);
+  });
+  $('exercise-sort').addEventListener('change', (e) => {
+    exState.sort = e.target.value;
+    renderExerciseCards();
+  });
   $('analyze-btn').addEventListener('click', sendChat);
   $('new-chat-btn').addEventListener('click', () => {
     chatHistory.length = 0;
@@ -659,7 +1052,12 @@ async function init() {
     state.overview = overview.overview;
     renderAll(overview.overview, overview.measurements);
   } catch {
-    renderAll({ totalWorkouts: 0, totalVolumeKg: 0, totalSets: 0, workoutsThisMonth: 0, volumeThisMonthKg: 0, currentStreakDays: 0, monthly: [], topExercises: [] }, null);
+    renderAll({
+      totalWorkouts: 0, totalVolumeKg: 0, totalSets: 0, totalReps: 0, totalMinutes: 0,
+      avgDurationMin: null, avgRpe: null, workoutsPerWeek: 0, consistencyPct: 0,
+      longestStreakDays: 0, weekdays: [], workoutsThisMonth: 0, volumeThisMonthKg: 0,
+      currentStreakDays: 0, firstWorkout: null, lastWorkout: null, monthly: [], topExercises: [],
+    }, null);
     showToast('Press Sync to load your Hevy data', 'info');
   }
 }

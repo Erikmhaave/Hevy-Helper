@@ -41,6 +41,7 @@ function sessionStatsFor(ex, sets, date) {
   let topSet = null;
   let sessionE1rm = 0;
   let heaviest = 0;
+  let topRepsSet = 0;
   for (const set of sets) {
     if (!WORKING_SET_TYPES.has(set.type)) continue;
     const weight = Number(set.weight_kg) || 0;
@@ -59,6 +60,7 @@ function sessionStatsFor(ex, sets, date) {
       sessionE1rm = e1rm;
       topSet = { weightKg: weight, reps: r, rpe: rpe > 0 ? rpe : null };
     }
+    if (!topRepsSet || r > topRepsSet) topRepsSet = r;
   }
   return {
     date,
@@ -68,6 +70,7 @@ function sessionStatsFor(ex, sets, date) {
     reps,
     avgRpe: rpeCount ? round1(rpeSum / rpeCount) : null,
     topSet,
+    topReps: topRepsSet,
     e1rmKg: round1(sessionE1rm),
     heaviestKg: round1(heaviest),
   };
@@ -218,6 +221,7 @@ export function exerciseDetail(workouts, key) {
     prs: agg.prs.slice(-12).reverse(),
     e1rmSeries: sessions.filter((s) => s.e1rmKg > 0).map((s) => ({ date: s.date, e1rmKg: s.e1rmKg })),
     weightSeries: sessions.filter((s) => s.topSet).map((s) => ({ date: s.date, weightKg: s.topSet.weightKg })),
+    repsSeries: sessions.filter((s) => s.topReps > 0).map((s) => ({ date: s.date, reps: s.topReps })),
     trend: trend ? { slopeKgPerWeek: trend.slopePerWeek, r2: trend.r2, n: trend.n } : null,
     projection,
     bestWeightKg: round1(agg.bestWeightKg),

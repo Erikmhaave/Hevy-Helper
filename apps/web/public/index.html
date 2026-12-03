@@ -34,6 +34,7 @@
         <nav class="nav" aria-label="Main navigation">
           <button class="nav-item active" data-page="home"><span class="nav-icon">🏠</span>Home</button>
           <button class="nav-item" data-page="history"><span class="nav-icon">🗓️</span>History</button>
+          <button class="nav-item" data-page="exercises"><span class="nav-icon">🏋️</span>Exercises</button>
           <button class="nav-item" data-page="measurements"><span class="nav-icon">⚖️</span>Measurements</button>
           <button class="nav-item" data-page="progress"><span class="nav-icon">📈</span>Progress</button>
           <button class="nav-item" data-page="ai"><span class="nav-icon">✦</span>AI Coach</button>
@@ -52,17 +53,53 @@
         <section class="page" id="page-home">
           <section class="stat-grid" id="stat-grid"></section>
 
-          <section class="card">
-            <h2>Monthly volume</h2>
-            <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
+          <section class="grid-2">
+            <section class="card">
+              <h2>Monthly volume</h2>
+              <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
+            </section>
+            <section class="card">
+              <h2>Training by weekday</h2>
+              <div id="weekday-chart" class="chart"><div class="skeleton sk-180"></div></div>
+            </section>
           </section>
 
+          <section class="grid-2">
+            <section class="card">
+              <div class="card-header">
+                <h2>Recent workouts</h2>
+                <a class="card-link" href="#history">View all →</a>
+              </div>
+              <div id="recent-workouts" class="recent-list"><div class="skeleton sk-120"></div></div>
+            </section>
+            <section class="card">
+              <div class="card-header">
+                <h2>Recent PRs</h2>
+                <a class="card-link" href="#exercises">Browse exercises →</a>
+              </div>
+              <div id="records-list" class="recent-list"><div class="skeleton sk-120"></div></div>
+            </section>
+          </section>
+        </section>
+
+        <section class="page hidden" id="page-exercises">
           <section class="card">
             <div class="card-header">
-              <h2>Recent workouts</h2>
-              <a class="card-link" href="#history">View all →</a>
+              <h2>All exercises</h2>
+              <div class="ex-controls">
+                <input type="search" id="exercise-search" class="input search-input" placeholder="Search exercise…" aria-label="Search exercises" />
+                <select id="exercise-sort" class="input input-narrow" aria-label="Sort exercises">
+                  <option value="volume">Sort: Volume</option>
+                  <option value="sessions">Sort: Sessions</option>
+                  <option value="bestWeight">Sort: Best weight</option>
+                  <option value="bestE1rm">Sort: Best est. 1RM</option>
+                  <option value="recent">Sort: Recently done</option>
+                  <option value="trend">Sort: Fastest improving</option>
+                </select>
+              </div>
             </div>
-            <div id="recent-workouts" class="recent-list"><div class="skeleton sk-120"></div></div>
+            <p class="fineprint">Click an exercise for full history, PRs and prognosis. <span class="plateau-flag">plateau</span> = no meaningful progress in the last 6 sessions.</p>
+            <div id="exercise-browser" class="exercise-list"><div class="skeleton sk-200"></div></div>
           </section>
         </section>
 
@@ -98,9 +135,25 @@
             <div id="weight-progress" class="measurements measure-grid"></div>
             <div id="weight-progress-chart" class="chart"></div>
           </section>
+
+          <section class="card">
+            <h2>Measurement trends</h2>
+            <p class="fineprint">Linear trend per logged field (first to latest entry)</p>
+            <div id="measurement-trends" class="measure-grid"></div>
+          </section>
         </section>
 
         <section class="page hidden" id="page-progress">
+          <section class="card">
+            <div class="card-header">
+              <h2>Training load</h2>
+              <span class="fineprint">RPE-weighted tonnage — Foster &amp; Gabbett methods</span>
+            </div>
+            <div id="load-chips" class="measurements measure-grid"></div>
+            <div id="load-weeks-chart" class="chart"></div>
+            <p class="fineprint" id="load-interpretation"></p>
+          </section>
+
           <section class="card">
             <div class="card-header">
               <h2>Exercise progress (est. 1RM)</h2>
