@@ -3,6 +3,11 @@ const TOKEN_URL = 'https://hevy.com/api/token';
 const AUTHORIZE_URL = 'https://hevy.com/oauth/authorize';
 
 const REQUEST_TIMEOUT_MS = 30_000;
+// Hevy rate limit: 1,000 requests per 5 minutes per IP, as a fixed window that
+// starts with your first request. 429 responses have an empty body and no
+// Retry-After, so the only safe wait is the rest of the window (~5 minutes).
+const RATE_LIMIT_WINDOW_MS = 300_000;
+const RATE_LIMIT_MAX_RETRIES = 2;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -113,9 +118,11 @@ export class HevyClient {
     });
 
     if (res.status === 429) {
-      if (retry >= 4) throw new Error('Hevy rate limit hit, please wait a few minutes');
-      const wait = 65_000 * (retry + 1);
-      await sleep(wait);
+      if (retry >= RATE_LIMIT_MAX_RETRIES) {
+        throw new Error('Hevy rate limit hit (1,000 requests / 5 min per IP) — please wait a few minutes and sync again');
+      }
+      const jitter = 5_000 + Math.floor(Math.random() * 10_000);
+      await sleep(RATE_LIMIT_WINDOW_MS + jitter);
       return this.request(pathname, { method, query, body, retry: retry + 1 });
     }
     if (res.status === 401 && retry < 2) {
@@ -127,8 +134,7 @@ export class HevyClient {
       return this.request(pathname, { method, query, body, retry: retry + 1 });
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`Hevy API ${pathname} -> ${res.status} ${text.slice(0, 200)}`);
+      throw new Error(`Hevy API request to ${pathname} failed (HTTP ${res.status})`);
     }
     if (res.status === 204) return null;
     return res.json();
@@ -146,10 +152,15 @@ export class HevyClient {
     const first = await this.request('/workouts/events', { query: { page: 1, pageSize, since } });
     const pageCount = first.page_count ?? 1;
     const events = [...(first.events ?? [])];
-    for (let page = 2; page <= pageCount; page++) {
-      const res = await this.request('/workouts/events', { query: { page, pageSize, since } });
-      events.push(...(res.events ?? []));
-    }
+    let next = 2;
+    const worker = async () => {
+      while (next <= pageCount) {
+        const page = next++;
+        const res = await this.request('/workouts/events', { query: { page, pageSize, since } });
+        events.push(...(res.events ?? []));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, Math.max(1, pageCount - 1)) }, worker));
     return events;
   }
 
@@ -180,10 +191,15 @@ export class HevyClient {
     const first = await this.request('/body_measurements', { query: { page: 1, pageSize } });
     const pageCount = first.page_count ?? 1;
     const items = [...(first.body_measurements ?? [])];
-    for (let page = 2; page <= pageCount; page++) {
-      const res = await this.request('/body_measurements', { query: { page, pageSize } });
-      items.push(...(res.body_measurements ?? []));
-    }
+    let next = 2;
+    const worker = async () => {
+      while (next <= pageCount) {
+        const page = next++;
+        const res = await this.request('/body_measurements', { query: { page, pageSize } });
+        items.push(...(res.body_measurements ?? []));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, Math.max(1, pageCount - 1)) }, worker));
     return items.sort((a, b) => new Date(b.date) - new Date(a.date));
   }
 

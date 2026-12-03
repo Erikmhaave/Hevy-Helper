@@ -13,23 +13,35 @@ function ensureDataDir() {
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 }
 
-function keyFromSecret(secret) {
-  return crypto.createHash('sha256').update(String(secret)).digest();
+function keyFromSecret(secret, salt) {
+  return crypto.scryptSync(String(secret), salt, 32);
 }
 
 export function encryptJson(obj, secret) {
+  const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
-  const key = keyFromSecret(secret);
+  const key = keyFromSecret(secret, salt);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const plain = Buffer.from(JSON.stringify(obj), 'utf8');
   const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return JSON.stringify({ iv: iv.toString('hex'), tag: tag.toString('hex'), data: enc.toString('hex') });
+  return JSON.stringify({
+    v: 2,
+    salt: salt.toString('hex'),
+    iv: iv.toString('hex'),
+    tag: tag.toString('hex'),
+    data: enc.toString('hex'),
+  });
 }
 
 export function decryptJson(payload, secret) {
-  const { iv, tag, data } = JSON.parse(payload);
-  const key = keyFromSecret(secret);
+  const { v, salt, iv, tag, data } = JSON.parse(payload);
+  let key;
+  if (v === 2) {
+    key = keyFromSecret(secret, Buffer.from(salt, 'hex'));
+  } else {
+    key = crypto.createHash('sha256').update(String(secret)).digest();
+  }
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
   decipher.setAuthTag(Buffer.from(tag, 'hex'));
   const dec = Buffer.concat([decipher.update(Buffer.from(data, 'hex')), decipher.final()]);
@@ -57,6 +69,10 @@ export class SecureFileStore {
     return this.data[key];
   }
 
+  keys() {
+    return Object.keys(this.data);
+  }
+
   set(key, value) {
     this.data[key] = value;
     this.#persist();
@@ -75,15 +91,36 @@ export class SecureFileStore {
 }
 
 export class JsonCache {
-  constructor(filename) {
+  constructor(filename, secret = '') {
     ensureDataDir();
     this.file = path.join(DATA_DIR, filename);
+    this.secret = secret;
     this.data = this.#load();
   }
 
   #load() {
+    let raw;
     try {
-      return JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      raw = fs.readFileSync(this.file, 'utf8');
+    } catch {
+      return {};
+    }
+    if (this.secret) {
+      try {
+        return decryptJson(raw, this.secret);
+      } catch {
+        const parsed = this.#parsePlain(raw);
+        if (parsed && (parsed.iv || parsed.v !== undefined)) return {};
+        return parsed;
+      }
+    }
+    return this.#parsePlain(raw);
+  }
+
+  #parsePlain(raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
       return {};
     }
@@ -96,7 +133,8 @@ export class JsonCache {
   set(key, value) {
     this.data[key] = value;
     const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.data), { mode: 0o600 });
+    const payload = this.secret ? encryptJson(this.data, this.secret) : JSON.stringify(this.data);
+    fs.writeFileSync(tmp, payload, { mode: 0o600 });
     fs.renameSync(tmp, this.file);
   }
 }

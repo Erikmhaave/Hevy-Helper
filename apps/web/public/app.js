@@ -512,8 +512,8 @@ async function sendChat() {
   try {
     const res = await fetch('/api/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: chatHistory, mistralKey: key, model }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ messages: chatHistory, model }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));

@@ -27,12 +27,23 @@ const config = {
   clientSecret: process.env.HEVY_CLIENT_SECRET || '',
   redirectUri: process.env.HEVY_REDIRECT_URI || `http://localhost:${process.env.PORT || 3000}/oauth/callback`,
   port: Number(process.env.PORT || 3000),
-  sessionSecret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
+  host: process.env.HOST || '127.0.0.1',
+  sessionSecret: process.env.SESSION_SECRET || '',
   mistralModel: process.env.MISTRAL_MODEL || 'mistral-small-latest',
 };
 
+if (!config.sessionSecret) {
+  console.error(
+    'SESSION_SECRET is not set. Generate one with:\n' +
+      '  node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"\n' +
+      'and put it in apps/web/.env. Aborting — a random per-boot secret would lock you out ' +
+      'and make your saved sessions undecryptable after every restart.',
+  );
+  process.exit(1);
+}
+
 const sessions = new SecureFileStore('sessions.enc', config.sessionSecret);
-const cache = new JsonCache('cache.json');
+const cache = new JsonCache('cache.json', config.sessionSecret);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -55,6 +66,15 @@ function parseCookies(req) {
 }
 
 const SESSION_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+
+function gcSessions() {
+  const now = Date.now();
+  for (const sid of sessions.keys()) {
+    const s = sessions.get(sid);
+    if (s?.createdAt && now - s.createdAt > SESSION_MAX_AGE_MS) sessions.delete(sid);
+  }
+}
+gcSessions();
 
 function getSession(req) {
   const sid = parseCookies(req)['hh_sid'];
@@ -107,6 +127,11 @@ function cookieFlags() {
   return `HttpOnly; SameSite=Lax; Path=/${isHttps ? '; Secure' : ''}`;
 }
 
+function isCrossSiteNavigation(req) {
+  const s = req.headers['sec-fetch-site'];
+  return !!s && s !== 'same-origin' && s !== 'same-site' && s !== 'none';
+}
+
 function sendJson(res, status, obj, headers = {}) {
   const body = JSON.stringify(obj);
   res.writeHead(status, {
@@ -146,7 +171,19 @@ function readBody(req, limit = 512 * 1024) {
   });
 }
 
+const syncInFlight = new Set();
+
 async function syncUserData(session) {
+  if (syncInFlight.has(session.sid)) throw Object.assign(new Error('Sync already in progress'), { statusCode: 409 });
+  syncInFlight.add(session.sid);
+  try {
+    return await doSyncUserData(session);
+  } finally {
+    syncInFlight.delete(session.sid);
+  }
+}
+
+async function doSyncUserData(session) {
   const client = makeClient(session);
   const key = cacheKey(session);
   const existing = cache.get(key);
@@ -165,13 +202,19 @@ async function syncUserData(session) {
     workouts = [...existing.workouts];
     try {
       const events = await client.getWorkoutEvents(eventsSince);
+      const deleted = new Set();
+      const updated = [];
       for (const ev of events) {
         const id = ev.workoutId || ev.workout_id || ev.id;
         if (!id) continue;
-        const type = ev.type || ev.event_type || '';
-        if (type.includes('deleted')) {
-          workouts = workouts.filter((w) => w.id !== id);
-        } else {
+        if ((ev.type || ev.event_type || '').includes('deleted')) deleted.add(id);
+        else updated.push(id);
+      }
+      workouts = workouts.filter((w) => !deleted.has(w.id));
+      let next = 0;
+      const worker = async () => {
+        while (next < updated.length) {
+          const id = updated[next++];
           try {
             const full = await client.getWorkout(id);
             const idx = workouts.findIndex((w) => w.id === id);
@@ -179,7 +222,8 @@ async function syncUserData(session) {
             else workouts.push(full);
           } catch {}
         }
-      }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, Math.max(1, updated.length)) }, worker));
       workouts.sort((a, b) => new Date(b.start_time) - new Date(a.start_time));
       lastEventSync = new Date().toISOString();
     } catch {}
@@ -202,7 +246,8 @@ async function syncUserData(session) {
 
 async function handleAnalyze(req, res, session) {
   const body = await readBody(req);
-  const mistralKey = String(body.mistralKey || '').trim();
+  const authHeader = String(req.headers.authorization || '');
+  const mistralKey = (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '').trim();
   const model = String(body.model || config.mistralModel || 'mistral-small-latest').slice(0, 64);
   const history = Array.isArray(body.messages)
     ? body.messages
@@ -237,6 +282,9 @@ async function handleAnalyze(req, res, session) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120_000);
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
   try {
     const resM = await fetch('https://api.mistral.ai/v1/chat/completions', {
       method: 'POST',
@@ -248,8 +296,8 @@ async function handleAnalyze(req, res, session) {
       signal: controller.signal,
     });
     if (!resM.ok) {
-      const detail = await resM.text().catch(() => '');
-      return sendJson(res, 502, { error: `Mistral request failed (HTTP ${resM.status})${detail ? `: ${detail.slice(0, 200)}` : ''}` });
+      await resM.body?.cancel().catch(() => {});
+      return sendJson(res, 502, { error: `Mistral request failed (HTTP ${resM.status})` });
     }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -325,7 +373,7 @@ const routes = {
         overview,
       });
     } catch (err) {
-      sendJson(res, 502, { error: err.message });
+      sendJson(res, err.statusCode || 502, { error: err.message });
     }
   },
 
@@ -382,6 +430,10 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (pathName === '/auth/login') {
+      if (isCrossSiteNavigation(req)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain', ...SECURITY_HEADERS });
+        return res.end('Cross-site login attempts are blocked. Open the app directly and click Connect with Hevy.');
+      }
       if (!config.clientId || !config.clientSecret) {
         res.writeHead(302, {
           Location: `/?auth_error=${encodeURIComponent('HEVY_CLIENT_ID / HEVY_CLIENT_SECRET not configured in .env')}`,
@@ -394,7 +446,7 @@ const server = http.createServer(async (req, res) => {
       sessions.set(sid, { tokens: null, state, createdAt: Date.now() });
       res.writeHead(302, {
         Location: authorizeUrl(config.clientId, config.redirectUri, state),
-        'Set-Cookie': `hh_sid=${sid}; ${cookieFlags()}; Max-Age=86400`,
+        'Set-Cookie': `hh_sid=${sid}; ${cookieFlags()}; Max-Age=${SESSION_MAX_AGE_MS / 1000}`,
         ...SECURITY_HEADERS,
       });
       return res.end();
@@ -513,6 +565,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(config.port, '127.0.0.1', () => {
-  console.log(`Hevy Helper running at http://localhost:${config.port}`);
+server.listen(config.port, config.host, () => {
+  if (config.host !== '127.0.0.1' && config.host !== 'localhost') {
+    console.warn(
+      `WARNING: binding to ${config.host} exposes Hevy Helper to the network. ` +
+        'Only do this behind a TLS-terminating reverse proxy with authentication.',
+    );
+  }
+  console.log(`Hevy Helper running at http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`);
 });

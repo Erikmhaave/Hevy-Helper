@@ -1,10 +1,17 @@
 # syntax=docker/dockerfile:1
 FROM node:22-slim AS runtime
 WORKDIR /app
+# Intentionally binds to all interfaces inside the container so the port can be
+# published. Only put this container on a network you trust, or front it with a
+# TLS-terminating reverse proxy. Sessions and the synced data cache live in
+# /app/data — mount a volume there or every restart loses your login and cache.
 ENV HOST=0.0.0.0
+ENV DATA_DIR=/app/data
 COPY apps/web/package.json ./
 COPY apps/web/server.js ./
 COPY apps/web/lib ./lib
 COPY apps/web/public ./public
+RUN mkdir -p /app/data
+VOLUME /app/data
 EXPOSE 3000
 CMD ["node", "server.js"]

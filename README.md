@@ -21,12 +21,14 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
 - **Stats & history** — total volume, monthly trend chart, current streak, top exercises with
   best weight / estimated 1RM, searchable workout history, body-weight chart.
 - **AI Coach** — sends a compact JSON snapshot of your data plus your question to the Mistral
-  Chat Completions API. Your Mistral key is only kept in the browser's `localStorage` and sent
-  with the analysis request; the server never stores or logs it.
+  Chat Completions API. Your Mistral key is kept in the browser's `localStorage` and sent only
+  in the `Authorization` header of each chat request (never in the request body); the server
+  never stores or logs it, though it does pass through server memory when forwarded to
+  `api.mistral.ai`.
 
 ## Security notes
 
-- Binds to `127.0.0.1` only — not exposed to the network.
+- Binds to `127.0.0.1` by default (override with `HOST`, e.g. the Docker image sets `HOST=0.0.0.0`). If you expose it to a network, put it behind a TLS-terminating reverse proxy — the app has no TLS of its own.
 - Session cookie is `HttpOnly`, `SameSite=Lax`; Hevy tokens are stored AES-256-GCM encrypted at
   rest in `data/sessions.enc` (key derived from `SESSION_SECRET`).
 - The OAuth `state` parameter is validated on callback; the client secret never leaves the server.
@@ -35,7 +37,7 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
 
 1. Create an OAuth app at <https://developers.hevy.com/apps> and add
    `http://localhost:3000/oauth/callback` as a redirect URI.
-2. Copy `.env.example` to `.env` and fill in `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET`,
+2. Copy [`.env.example`](apps/web/.env.example) to `apps/web/.env` and fill in `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET`,
    `HEVY_REDIRECT_URI`, and a random `SESSION_SECRET`
    (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
 3. Run (from the repo root — the root `package.json` delegates to `apps/web`):
