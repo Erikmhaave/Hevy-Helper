@@ -24,7 +24,6 @@
 
 html {
   color-scheme: dark;
-  overflow-x: clip;
 }
 
 body {
@@ -35,7 +34,8 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   min-height: 100vh;
-  overflow-x: clip;
+  min-height: 100dvh;
+  overflow-x: auto;
 }
 
 .hidden { display: none !important; }
@@ -60,6 +60,7 @@ body {
 
 .login-view {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -228,6 +229,7 @@ body {
   top: 60px;
   align-self: flex-start;
   height: calc(100vh - 60px);
+  height: calc(100dvh - 60px);
   border-right: 1px solid var(--border);
   padding: 16px 12px;
 }
@@ -262,6 +264,7 @@ body {
   margin: 0 auto;
   padding: 24px 24px 56px;
   min-height: calc(100vh - 60px);
+  min-height: calc(100dvh - 60px);
   display: flex;
   flex-direction: column;
 } 
@@ -485,6 +488,9 @@ body {
 }
 .exercise-block .ex-title { font-weight: 600; margin-bottom: 8px; font-size: 13px; }
 .set-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.exercise-block { overflow-x: auto; }
+.workout-detail { overflow-x: auto; }
+.chart { overflow-x: auto; }
 .set-table th {
   text-align: left;
   font-size: 9.5px;
@@ -531,7 +537,11 @@ body {
 .rpe-9 .rpe-fill { width: 68%; background: hsl(30, 85%, 50%); }
 .rpe-10 .rpe-fill { width: 86%; background: hsl(0, 80%, 52%); }
 
-.chart-dot { cursor: pointer; }
+.chart-dot { cursor: pointer; pointer-events: all; }
+@media (pointer: coarse) {
+  .chart-dot { stroke: transparent; stroke-width: 16; }
+}
+.pager .btn { min-height: 40px; min-width: 72px; }
 .chart-dot:hover { stroke: #fff; stroke-width: 1.5; }
 
 .pager {

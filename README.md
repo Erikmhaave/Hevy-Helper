@@ -39,7 +39,8 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
    `http://localhost:3000/oauth/callback` as a redirect URI.
 2. Copy [`.env.example`](apps/web/.env.example) to `apps/web/.env` and fill in `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET`,
    `HEVY_REDIRECT_URI`, and a random `SESSION_SECRET`
-   (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
+   (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` — required; the server refuses
+   to start without it).
 3. Run (from the repo root — the root `package.json` delegates to `apps/web`):
 
    ```bash

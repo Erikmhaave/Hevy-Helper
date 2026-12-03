@@ -48,11 +48,16 @@ const PAGES = ['home', 'history', 'measurements', 'progress', 'ai'];
 
 function showPage(name) {
   if (!PAGES.includes(name)) name = 'home';
-  document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === name));
+  document.querySelectorAll('.nav-item').forEach((b) => {
+    const active = b.dataset.page === name;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('hidden', p.id !== `page-${name}`));
   if (name === 'history') loadWorkouts();
   if (name === 'progress') loadProgress();
-  if (location.hash !== `#${name}`) history.replaceState(null, '', `#${name}`);
+  if (location.hash !== `#${name}`) history.pushState(null, '', `#${name}`);
 }
 
 function fmtDate(iso) {
@@ -167,8 +172,20 @@ function escapeHtml(s) {
 }
 
 async function loadWorkouts() {
-  const data = await api(`/api/workouts?page=${state.page}&pageSize=20&q=${encodeURIComponent(state.query)}`);
   const el = $('workout-list');
+  const prev = $('prev-page');
+  const next = $('next-page');
+  prev.disabled = true;
+  next.disabled = true;
+  el.innerHTML = '<div class="skeleton sk-200"></div>';
+  let data;
+  try {
+    data = await api(`/api/workouts?page=${state.page}&pageSize=20&q=${encodeURIComponent(state.query)}`);
+  } catch (err) {
+    el.innerHTML = emptyState(`Could not load workouts: ${err.message}`);
+    $('page-info').textContent = '';
+    return;
+  }
   if (!data.workouts.length) {
     el.innerHTML = emptyState(state.query ? `No workouts match “${state.query}”.` : 'No workouts yet — press Sync to load your history.');
   } else {
@@ -601,7 +618,8 @@ async function init() {
     $('ai-prompt').focus();
   });
   $('ai-prompt').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    const finePointer = window.matchMedia?.('(pointer: fine)').matches;
+    if (e.key === 'Enter' && !e.shiftKey && finePointer) {
       e.preventDefault();
       sendChat();
     }
