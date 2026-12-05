@@ -1,6 +1,15 @@
 const $ = (id) => document.getElementById(id);
 
-let state = { page: 1, query: '', overview: null };
+const SVG = {
+  grid: 'rgba(255,255,255,0.06)',
+  axis: '#626b7d',
+  label: '#98a1b3',
+  accent: '#7c9bff',
+  green: '#4ade80',
+  amber: '#fbbf24',
+};
+
+let state = { page: 1, query: '' };
 
 function showToast(msg, kind = 'info') {
   const region = $('toast-region');
@@ -46,6 +55,13 @@ function fmtCompact(n) {
 
 const PAGES = ['home', 'history', 'exercises', 'measurements', 'progress', 'ai'];
 
+const PAGE_LOADERS = {
+  history: loadWorkouts,
+  exercises: loadExerciseBrowser,
+  progress: loadProgress,
+  ai: loadAiPreview,
+};
+
 function showPage(name) {
   if (!PAGES.includes(name)) name = 'home';
   document.querySelectorAll('.nav-item').forEach((b) => {
@@ -55,10 +71,7 @@ function showPage(name) {
     else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('hidden', p.id !== `page-${name}`));
-  if (name === 'history') loadWorkouts();
-  if (name === 'exercises') loadExerciseBrowser();
-  if (name === 'progress') loadProgress();
-  if (name === 'ai') loadAiPreview();
+  PAGE_LOADERS[name]?.();
   if (location.hash !== `#${name}`) history.pushState(null, '', `#${name}`);
 }
 
@@ -98,6 +111,37 @@ function renderStats(o) {
     .join('');
 }
 
+function svgGrid({ W, PL, PR, PT, ih, label, xOffset = 8 }) {
+  return [0, 0.5, 1]
+    .map((t) => {
+      const y = PT + ih - t * ih;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="${SVG.grid}" stroke-width="1"/>
+        <text x="${PL - xOffset}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="${SVG.axis}" text-anchor="end">${label(t)}</text>`;
+    })
+    .join('');
+}
+
+function axisTitles({ PL, PT, iw, ih, H, yLabel, xLabel }) {
+  return `<text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="${SVG.axis}" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">${yLabel}</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="${SVG.axis}" text-anchor="middle">${xLabel}</text>`;
+}
+
+function bindToggle(handle, toggle) {
+  handle.addEventListener('click', toggle);
+  handle.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      toggle();
+    }
+  });
+}
+
+function projectionChips(projection) {
+  return (projection ?? [])
+    .map((p) => `<span class="proj-chip">+${p.weeks}w <strong>${p.e1rmKg} kg</strong></span>`)
+    .join('');
+}
+
 function renderWeekdayChart(weekdays) {
   const el = $('weekday-chart');
   const data = weekdays ?? [];
@@ -116,9 +160,9 @@ function renderWeekdayChart(weekdays) {
       const y = PT + ih - h;
       const w = bw * 0.7;
       const cx = x + w / 2;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#4ade80"><title>${d.label}: ${d.count} workouts</title></rect>
-        <text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="10.5" fill="#98a1b3" text-anchor="middle">${d.count}</text>
-        <text x="${cx.toFixed(1)}" y="${H - 16}" font-size="11" fill="#98a1b3" text-anchor="middle">${d.label}</text>`;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${SVG.green}"><title>${d.label}: ${d.count} workouts</title></rect>
+        <text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="10.5" fill="${SVG.label}" text-anchor="middle">${d.count}</text>
+        <text x="${cx.toFixed(1)}" y="${H - 16}" font-size="11" fill="${SVG.label}" text-anchor="middle">${d.label}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}</svg>`;
@@ -162,9 +206,9 @@ function est1rm(weightKg, reps) {
 
 const exState = { query: '', sort: 'volume', list: null };
 
-async function loadExerciseBrowser(force = false) {
+async function loadExerciseBrowser() {
   const el = $('exercise-browser');
-  if (!force && exState.list) return renderExerciseCards();
+  if (exState.list) return renderExerciseCards();
   el.innerHTML = '<div class="skeleton sk-200"></div>';
   try {
     const data = await api('/api/exercises');
@@ -240,13 +284,7 @@ function renderExerciseCards() {
         }
       }
     };
-    head.addEventListener('click', toggle);
-    head.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        toggle();
-      }
-    });
+    bindToggle(head, toggle);
   });
 }
 
@@ -263,9 +301,7 @@ function renderExerciseDetail(el, d) {
     { l: 'Best est. 1RM', v: `${d.bestE1rmKg} kg` },
     { l: 'Trend', v: trendLabel(d.trend) },
   ];
-  const proj = (d.projection ?? [])
-    .map((p) => `<span class="proj-chip">+${p.weeks}w <strong>${p.e1rmKg} kg</strong></span>`)
-    .join('');
+  const proj = projectionChips(d.projection);
   const prs = (d.prs ?? []).length
     ? `<div class="subhead">PR history (latest first)</div><div class="pr-list">${d.prs
         .map(
@@ -330,18 +366,12 @@ function renderExerciseLineChart(el, series) {
   const sx = (i) => PL + (i / (pts.length - 1)) * iw;
   const sy = (v) => PT + ih - ((v - lo) / (hi - lo)) * ih;
   const line = pts.map((p, i) => `${sx(i).toFixed(1)},${sy(p.v).toFixed(1)}`).join(' ');
-  const grid = [0, 0.5, 1]
-    .map((t) => {
-      const y = PT + ih - t * ih;
-      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(lo + t * (hi - lo)).toFixed(1)}</text>`;
-    })
-    .join('');
+  const grid = svgGrid({ W, PL, PR, PT, ih, xOffset: 6, label: (t) => (lo + t * (hi - lo)).toFixed(1) });
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}
-    <polyline points="${line}" fill="none" stroke="#7c9bff" stroke-width="2"/>
-    ${pts.map((p, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(p.v).toFixed(1)}" r="4" fill="#7c9bff"><title>${escapeHtml(p.date)}: ${p.v}</title></circle>`).join('')}
-    <text x="${PL}" y="${H - 10}" font-size="10" fill="#98a1b3">${escapeHtml(pts[0].date)}</text>
-    <text x="${W - PR}" y="${H - 10}" font-size="10" fill="#98a1b3" text-anchor="end">${escapeHtml(pts[pts.length - 1].date)}</text>
+    <polyline points="${line}" fill="none" stroke="${SVG.accent}" stroke-width="2"/>
+    ${pts.map((p, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(p.v).toFixed(1)}" r="4" fill="${SVG.accent}"><title>${escapeHtml(p.date)}: ${p.v}</title></circle>`).join('')}
+    <text x="${PL}" y="${H - 10}" font-size="10" fill="${SVG.label}">${escapeHtml(pts[0].date)}</text>
+    <text x="${W - PR}" y="${H - 10}" font-size="10" fill="${SVG.label}" text-anchor="end">${escapeHtml(pts[pts.length - 1].date)}</text>
   </svg>`;
 }
 
@@ -356,14 +386,7 @@ function renderVolumeChart(monthly) {
   const iw = W - PL - PR, ih = H - PT - PB;
   const max = Math.max(...data.map((d) => d.volumeKg), 1);
   const bw = iw / data.length;
-  const grid = [0, 0.5, 1]
-    .map((t) => {
-      const y = PT + ih - t * ih;
-      const v = max * t;
-      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${fmtCompact(v)}</text>`;
-    })
-    .join('');
+  const grid = svgGrid({ W, PL, PR, PT, ih, label: (t) => fmtCompact(max * t) });
   const bars = data
     .map((d, i) => {
       const h = Math.max(2, (d.volumeKg / max) * ih);
@@ -371,15 +394,14 @@ function renderVolumeChart(monthly) {
       const y = PT + ih - h;
       const w = bw * 0.7;
       const cx = (x + w / 2).toFixed(1);
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#7c9bff"><title>${escapeHtml(d.month)}: ${fmtInt(d.volumeKg)} kg, ${d.workouts} workouts</title></rect>
-        <text x="${cx}" y="${(y - 5).toFixed(1)}" font-size="10.5" fill="#98a1b3" text-anchor="middle">${fmtCompact(d.volumeKg)}</text>
-        <text x="${cx}" y="${H - 16}" font-size="11" fill="#98a1b3" text-anchor="middle">${escapeHtml(d.month.slice(5))}</text>`;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${SVG.accent}"><title>${escapeHtml(d.month)}: ${fmtInt(d.volumeKg)} kg, ${d.workouts} workouts</title></rect>
+        <text x="${cx}" y="${(y - 5).toFixed(1)}" font-size="10.5" fill="${SVG.label}" text-anchor="middle">${fmtCompact(d.volumeKg)}</text>
+        <text x="${cx}" y="${H - 16}" font-size="11" fill="${SVG.label}" text-anchor="middle">${escapeHtml(d.month.slice(5))}</text>`;
     })
     .join('');
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}${bars}
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Volume (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Month</text>
+    ${axisTitles({ PL, PT, iw, ih, H, yLabel: 'Volume (kg)', xLabel: 'Month' })}
   </svg>`;
 }
 
@@ -448,7 +470,7 @@ async function loadWorkouts() {
   } else {
     el.innerHTML = data.workouts
       .map(
-        (w) => `<div class="workout-item" data-id="${escapeHtml(w.id)}">
+        (w) => `<div class="workout-item">
         <div class="workout-head" role="button" tabindex="0" aria-label="Toggle workout details">
           <span class="workout-title">${escapeHtml(w.title || 'Workout')}</span>
           <span class="workout-summary">${w.stats.sets} sets · ${fmtInt(w.stats.reps)} reps · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${fmtHours(w.stats.durationMin)}` : ''}${w.stats.avgRpe ? ` · RPE ${w.stats.avgRpe}` : ''}${w.stats.densityKgPerMin ? ` · ${w.stats.densityKgPerMin} kg/min` : ''}</span>
@@ -461,13 +483,7 @@ async function loadWorkouts() {
       .join('');
     el.querySelectorAll('.workout-head').forEach((h) => {
       const toggle = () => h.parentElement.classList.toggle('open');
-      h.addEventListener('click', toggle);
-      h.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          toggle();
-        }
-      });
+      bindToggle(h, toggle);
     });
   }
   $('page-info').textContent = `Page ${data.page} of ${data.pageCount} · ${data.total} workouts`;
@@ -555,21 +571,14 @@ function renderMeasurements(measurements) {
   const sx = (i) => PL + (i / (series.length - 1)) * iw;
   const sy = (v) => PT + ih - ((v - min) / (max - min)) * ih;
   const points = series.map((m, i) => `${sx(i).toFixed(1)},${sy(m.weight_kg).toFixed(1)}`).join(' ');
-  const grid = [0, 0.5, 1]
-    .map((t) => {
-      const y = PT + ih - t * ih;
-      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
-    })
-    .join('');
+  const grid = svgGrid({ W, PL, PR, PT, ih, label: (t) => (min + t * (max - min)).toFixed(1) });
   chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}
-    <polyline points="${points}" fill="none" stroke="#4ade80" stroke-width="2"/>
-    ${series.map((m, i) => `<circle class="chart-dot" data-tip="${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg" cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
-    <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
-    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Date</text>
+    <polyline points="${points}" fill="none" stroke="${SVG.green}" stroke-width="2"/>
+    ${series.map((m, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="4" fill="${SVG.green}"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
+    <text x="${PL}" y="${H - 16}" font-size="10" fill="${SVG.label}">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="${SVG.label}" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
+    ${axisTitles({ PL, PT, iw, ih, H, yLabel: 'Weight (kg)', xLabel: 'Date' })}
   </svg>`;
 }
 
@@ -605,22 +614,15 @@ function renderWeightProgress(w) {
   const lastX = sx(series.length - 1), lastY = sy(series[series.length - 1].weightKg);
   const projEndX = sx(x0 + 12);
   const projEndY = lastY - ((w.trend.slopeKgPerWeek / 7) * 12) / (max - min) * ih;
-  const grid = [0, 0.5, 1]
-    .map((t) => {
-      const y = PT + ih - t * ih;
-      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(min + t * (max - min)).toFixed(1)}</text>`;
-    })
-    .join('');
+  const grid = svgGrid({ W, PL, PR, PT, ih, label: (t) => (min + t * (max - min)).toFixed(1) });
   chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}
-    <polyline points="${pts}" fill="none" stroke="#4ade80" stroke-width="2"/>
-    <line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>
-    ${series.map((s, i) => `<circle class="chart-dot" data-tip="${escapeHtml(s.date)}: ${s.weightKg} kg" cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
-    <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
-    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">+12w projection</text>
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Date</text>
+    <polyline points="${pts}" fill="none" stroke="${SVG.green}" stroke-width="2"/>
+    <line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="${SVG.amber}" stroke-width="2" stroke-dasharray="5 4"/>
+    ${series.map((s, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="4" fill="${SVG.green}"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
+    <text x="${PL}" y="${H - 16}" font-size="10" fill="${SVG.label}">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="${SVG.amber}" text-anchor="end">+12w projection</text>
+    ${axisTitles({ PL, PT, iw, ih, H, yLabel: 'Weight (kg)', xLabel: 'Date' })}
   </svg>`;
 }
 
@@ -632,9 +634,9 @@ function renderExerciseProgress(list) {
   }
   el.innerHTML = list
     .map((e, idx) => {
-      const slope = e.slopeKgPerWeek == null ? 'insufficient data' : `${e.slopeKgPerWeek > 0 ? '+' : ''}${e.slopeKgPerWeek} kg/wk${e.r2 != null ? ` (R² ${e.r2})` : ''}`;
+      const slope = trendLabel({ slopeKgPerWeek: e.slopeKgPerWeek, r2: e.r2 });
       const milestone = e.weeksToNext5kg != null ? `~${e.weeksToNext5kg}w to +5 kg est. 1RM` : '';
-      const proj = (e.projection ?? []).map((p) => `<span class="proj-chip">+${p.weeks}w <strong>${p.e1rmKg} kg</strong></span>`).join('');
+      const proj = projectionChips(e.projection);
       return `<div class="progress-card" data-idx="${idx}">
         <div class="pc-head" role="button" tabindex="0" aria-label="Expand history graph">
           <div><div class="ex-name">${escapeHtml(e.title)}</div><div class="ex-meta">${e.sessions} sessions · last ${escapeHtml(e.lastDone ?? '—')}</div></div>
@@ -663,13 +665,7 @@ function renderExerciseProgress(list) {
         chartBox.dataset.rendered = '1';
       }
     };
-    card.querySelector('.pc-head').addEventListener('click', toggle);
-    card.querySelector('.pc-head').addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        toggle();
-      }
-    });
+    bindToggle(card.querySelector('.pc-head'), toggle);
   });
 }
 
@@ -695,22 +691,15 @@ function renderExerciseChart(el, e) {
   const lastX = sx(series.length - 1), lastY = sy(series[series.length - 1].v);
   const projEndX = PL + iw;
   const projEndY = slope != null ? lastY - ((slope / 7) * 84) / (max - min) * ih : lastY;
-  const grid = [0, 0.5, 1]
-    .map((k) => {
-      const y = PT + ih - k * ih;
-      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${PL - 8}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${(min + k * (max - min)).toFixed(1)}</text>`;
-    })
-    .join('');
+  const grid = svgGrid({ W, PL, PR, PT, ih, label: (t) => (min + t * (max - min)).toFixed(1) });
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}
-    <polyline points="${pts}" fill="none" stroke="#7c9bff" stroke-width="2"/>
-    ${slope != null ? `<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>` : ''}
-    ${series.map((s, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(s.v).toFixed(1)}" r="4" fill="#7c9bff"><title>${escapeHtml(s.date)}: ${s.v} kg</title></circle>`).join('')}
-    <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
-    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">${escapeHtml(series[series.length - 1].date)} +12w</text>
-    <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
-    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="#626b7d" text-anchor="middle">Date</text>
+    <polyline points="${pts}" fill="none" stroke="${SVG.accent}" stroke-width="2"/>
+    ${slope != null ? `<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="${SVG.amber}" stroke-width="2" stroke-dasharray="5 4"/>` : ''}
+    ${series.map((s, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(s.v).toFixed(1)}" r="4" fill="${SVG.accent}"><title>${escapeHtml(s.date)}: ${s.v} kg</title></circle>`).join('')}
+    <text x="${PL}" y="${H - 16}" font-size="10" fill="${SVG.label}">${escapeHtml(series[0].date)}</text>
+    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="${SVG.amber}" text-anchor="end">${escapeHtml(series[series.length - 1].date)} +12w</text>
+    ${axisTitles({ PL, PT, iw, ih, H, yLabel: 'Weight (kg)', xLabel: 'Date' })}
   </svg>`;
 }
 
@@ -754,16 +743,14 @@ function renderLoad(load) {
       const x = PL + i * bw + bw * 0.15;
       const y = PT + ih - h;
       const w = bw * 0.7;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="#fbbf24"><title>Week of ${d.weekStart}: ${fmtInt(d.volumeKg)} kg across ${d.sessions} sessions</title></rect>
-        <text x="${(x + w / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="9" fill="#98a1b3" text-anchor="middle">${d.volumeKg ? fmtCompact(d.volumeKg) : ''}</text>
-        <text x="${(x + w / 2).toFixed(1)}" y="${H - 12}" font-size="9" fill="#626b7d" text-anchor="middle">${d.weekStart.slice(5)}</text>`;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${SVG.amber}"><title>Week of ${d.weekStart}: ${fmtInt(d.volumeKg)} kg across ${d.sessions} sessions</title></rect>
+        <text x="${(x + w / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" font-size="9" fill="${SVG.label}" text-anchor="middle">${d.volumeKg ? fmtCompact(d.volumeKg) : ''}</text>
+        <text x="${(x + w / 2).toFixed(1)}" y="${H - 12}" font-size="9" fill="${SVG.axis}" text-anchor="middle">${d.weekStart.slice(5)}</text>`;
     })
     .join('');
+  const grid = svgGrid({ W, PL, PR, PT, ih, xOffset: 6, label: (t) => fmtCompact(max * t) });
   chartEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-    ${[0, 0.5, 1].map((t) => {
-      const y = PT + ih - t * ih;
-      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/><text x="${PL - 6}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="#626b7d" text-anchor="end">${fmtCompact(max * t)}</text>`;
-    }).join('')}
+    ${grid}
     ${bars}
   </svg>`;
   noteEl.textContent =
@@ -793,9 +780,7 @@ async function sync() {
   try {
     const data = await api('/api/sync', { method: 'POST', body: '{}' });
     $('sync-status').textContent = `Synced ${data.syncedAt.slice(0, 19).replace('T', ' ')} (${data.mode}, ${data.workouts} workouts)`;
-    state.overview = data.overview;
     renderAll(data.overview, null);
-    loadProgress();
     loadAiPreview();
     showToast(`Synced ${data.workouts} workouts (${data.mode})`, 'success');
   } catch (err) {
@@ -1304,7 +1289,6 @@ async function init() {
     $('sync-status').textContent = overview.syncedAt
       ? `Last sync ${overview.syncedAt.slice(0, 19).replace('T', ' ')}`
       : '';
-    state.overview = overview.overview;
     renderAll(overview.overview, overview.measurements);
   } catch {
     renderAll({
