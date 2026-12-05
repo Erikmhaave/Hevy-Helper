@@ -22,11 +22,15 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
   streak, total time / avg duration / frequency / consistency / avg RPE, top exercises with best weight /
   estimated 1RM, searchable workout history with per-exercise session stats (volume, top set, est. 1RM,
   density, avg RPE), body-weight chart, and per-field trends for every logged body measurement.
-- **AI Coach** — sends a compact JSON snapshot of your data plus your question to the Mistral
-  Chat Completions API. Your Mistral key is kept in the browser's `localStorage` and sent only
-  in the `Authorization` header of each chat request (never in the request body); the server
-  never stores or logs it, though it does pass through server memory when forwarded to
-  `api.mistral.ai`.
+- **AI Coach (tool calling)** — the model is *not* sent a dump of your data. It gets ten
+  read-only tools over your cached Hevy data and calls only the ones a question needs, so what
+  it sees is inspectable and bounded no matter how long you have been training. Every answer
+  carries a sources footer (tool names, arguments, result sizes, estimated prompt tokens, sync
+  date) and the **What the AI can see** panel shows the full contract. Your Mistral key is kept
+  in the browser's `localStorage` and sent only in the `Authorization` header of each chat
+  request (never in the request body); the server never stores or logs it, though it does pass
+  through server memory when forwarded to `api.mistral.ai`. See
+  [AI Coach architecture](#ai-coach-architecture).
 
 ## Security notes
 
@@ -79,6 +83,34 @@ The Progress section is computed locally from your cached data (no extra Hevy ca
 References: Wishnofsky (1958) *Am J Clin Nutr*; Hall et al. (2011) *Lancet* 378:826–837; Mifflin &
 St Jeor (1990) *Am J Clin Nutr* 51:241–247 (BMR, if you extend it); Frankenfield et al. (2005)
 *J Am Diet Assoc* 105:775–789; LeSuer et al. (1997) *J Strength Cond Res* 11(4); Mayhew et al. (2008).
+
+## AI Coach architecture
+
+The coach never receives your raw data. `lib/coach.js` defines a fixed contract — a short system
+prompt plus ten function schemas — and `POST /api/analyze` runs a bounded tool-calling loop against
+the Mistral Chat Completions API. The model picks tools, the server executes them over the local
+cache, and only the requested slices ever leave the machine.
+
+| | |
+| --- | --- |
+| Contract | ~1.7k tokens (system prompt + 10 tool schemas), independent of history size |
+| Per turn | max 4 model rounds, 40 KB total tool results, 12 KB per single result |
+| Temperature | 0.2 — this is a data-retrieval task, not a creative one |
+| Output cap | `MISTRAL_MAX_TOKENS` (default 2048) |
+
+Tools: `get_overview`, `get_recent_workouts`, `get_workout`, `list_exercises`,
+`get_exercise_history`, `get_stalled_exercises`, `get_records`, `get_measurements`,
+`get_training_load`, `search_workouts`. All are read-only and computed locally by
+`lib/analytics.js`, `lib/progress.js` and `lib/exercises.js`.
+
+Grounding rules live in the system prompt: every number must come from a tool result, missing data
+must be reported as missing, and pre-computed aggregates must be used instead of re-deriving them
+from rows. The stream reports each call as a `tool` event, so the UI can list sources per answer;
+the final `meta` event carries round count, estimated prompt tokens and the cache sync timestamp.
+
+`GET /api/analyze/preview` returns the exact contract (system prompt, tool schemas, budgets) plus
+cache freshness and size, and backs the **What the AI can see** panel. That endpoint is the answer
+to “what is actually sent?” — it is the same object the loop uses, with no extra hiding.
 
 ## API used
 

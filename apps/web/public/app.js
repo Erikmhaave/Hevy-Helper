@@ -58,6 +58,7 @@ function showPage(name) {
   if (name === 'history') loadWorkouts();
   if (name === 'exercises') loadExerciseBrowser();
   if (name === 'progress') loadProgress();
+  if (name === 'ai') loadAiPreview();
   if (location.hash !== `#${name}`) history.pushState(null, '', `#${name}`);
 }
 
@@ -795,6 +796,7 @@ async function sync() {
     state.overview = data.overview;
     renderAll(data.overview, null);
     loadProgress();
+    loadAiPreview();
     showToast(`Synced ${data.workouts} workouts (${data.mode})`, 'success');
   } catch (err) {
     $('sync-status').textContent = 'Sync failed';
@@ -843,11 +845,81 @@ function appendChatMsg(role, content) {
   const log = $('chat-log');
   const el = document.createElement('div');
   el.className = `msg ${role}`;
-  if (role === 'assistant') el.innerHTML = content ? renderMarkdown(content) : '<span class="thinking">Thinking…</span>';
-  else el.textContent = content;
+  if (role === 'assistant') {
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+    body.innerHTML = content ? renderMarkdown(content) : '<span class="thinking">Thinking…</span>';
+    el.appendChild(body);
+  } else {
+    el.textContent = content;
+  }
   log.appendChild(el);
   log.scrollTop = log.scrollHeight;
   return el;
+}
+
+function summarizeArgs(args) {
+  const entries = Object.entries(args ?? {});
+  if (!entries.length) return '';
+  return entries
+    .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+    .join(', ');
+}
+
+function renderSources(bubble, calls, meta) {
+  const parts = [];
+  parts.push(calls.length ? `${calls.length} tool call${calls.length === 1 ? '' : 's'}` : 'no tool calls');
+  if (meta?.promptTokensEst) parts.push(`~${fmtInt(meta.promptTokensEst)} prompt tokens`);
+  if (meta?.dataSyncedAt) parts.push(`data synced ${fmtDate(meta.dataSyncedAt)}`);
+  if (!parts.length) return;
+  const details = document.createElement('details');
+  details.className = 'msg-sources';
+  const summary = document.createElement('summary');
+  summary.textContent = parts.join(' · ');
+  details.appendChild(summary);
+  if (calls.length) {
+    const list = document.createElement('ul');
+    for (const call of calls) {
+      const args = summarizeArgs(call.arguments);
+      const li = document.createElement('li');
+      li.innerHTML =
+        `<code>${escapeHtml(call.name)}</code>` +
+        (args ? ` <span class="src-args">${escapeHtml(args)}</span>` : '') +
+        ` <span class="src-size">${(call.bytes / 1024).toFixed(1)} KB${call.truncated ? ' · truncated' : ''}</span>`;
+      list.appendChild(li);
+    }
+    details.appendChild(list);
+  }
+  bubble.appendChild(details);
+  $('chat-log').scrollTop = $('chat-log').scrollHeight;
+}
+
+async function loadAiPreview() {
+  const el = $('ai-inspector-body');
+  if (!el) return;
+  try {
+    const data = await api('/api/analyze/preview');
+    const tools = data.tools
+      .map((t) => `<li><code>${escapeHtml(t.name)}</code> <span class="src-args">${escapeHtml(t.description)}</span></li>`)
+      .join('');
+    const synced = data.data.stale
+      ? `<p class="ai-stale">Cached data is ${data.data.ageHours == null ? 'missing' : `${fmtInt(data.data.ageHours)}h old`} — answers only cover what has been synced.</p>`
+      : `<p class="fineprint">Cached data is ${fmtInt(data.data.ageHours)}h old and covers ${fmtInt(data.data.workouts)} workouts, ${fmtInt(data.data.measurements)} measurements.</p>`;
+    el.innerHTML = `
+      <p class="fineprint">No data dump is sent. The assistant gets ${data.toolCount} read-only tools and calls them per question; every answer lists the tools it used.</p>
+      <div class="ai-contract-stats">
+        <span>${data.toolCount} tools</span>
+        <span>~${fmtInt(data.contractTokensEst)} contract tokens</span>
+        <span>${fmtCompact(data.data.cachedBytes)} B reachable</span>
+        <span>max ${data.limits.maxRounds} rounds</span>
+        <span>${Math.round(data.limits.toolResultBudgetBytes / 1024)} KB tool budget</span>
+      </div>
+      ${synced}
+      <details class="ai-contract-more"><summary>Tool list</summary><ul class="ai-tool-list">${tools}</ul></details>
+      <details class="ai-contract-more"><summary>System prompt</summary><p class="ai-prompt-text">${escapeHtml(data.systemPrompt)}</p></details>`;
+  } catch (err) {
+    el.innerHTML = `<p class="fineprint">${escapeHtml(err.message)}</p>`;
+  }
 }
 
 async function sendChat() {
@@ -867,6 +939,9 @@ async function sendChat() {
   input.value = '';
   chatHistory.push({ role: 'user', content: prompt });
   const bubble = appendChatMsg('assistant', '');
+  const bubbleBody = bubble.querySelector('.msg-body');
+  const calls = [];
+  let meta = null;
   let full = '';
   try {
     const res = await fetch('/api/analyze', {
@@ -892,27 +967,44 @@ async function sendChat() {
         for (const line of raw.split('\n')) {
           if (!line.startsWith('data:')) continue;
           const data = line.slice(5).trim();
-          if (data === '[DONE]') continue;
+          if (!data || data === '[DONE]') continue;
+          let chunk;
           try {
-            const chunk = JSON.parse(data);
-            if (chunk.error) throw new Error(chunk.error);
-            if (typeof chunk.delta === 'string' && chunk.delta) {
-              if (full === '' && bubble.querySelector('.thinking')) bubble.textContent = '';
-              full += chunk.delta;
-              bubble.textContent = full;
-              $('chat-log').scrollTop = $('chat-log').scrollHeight;
-            }
-          } catch (err) {
-            if (err.message !== '[DONE]') throw err;
+            chunk = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          if (chunk.error) throw new Error(chunk.error);
+          if (chunk.reset) {
+            full = '';
+            bubbleBody.innerHTML = '<span class="thinking">Checking your data…</span>';
+            continue;
+          }
+          if (chunk.tool) {
+            calls.push(chunk.tool);
+            setAiStatus(`Reading ${chunk.tool.name.replace(/_/g, ' ')}…`);
+            continue;
+          }
+          if (chunk.meta) {
+            meta = chunk.meta;
+            continue;
+          }
+          if (typeof chunk.delta === 'string' && chunk.delta) {
+            if (!full) bubbleBody.textContent = '';
+            full += chunk.delta;
+            bubbleBody.textContent = full;
+            $('chat-log').scrollTop = $('chat-log').scrollHeight;
           }
         }
       }
     }
-    bubble.innerHTML = renderMarkdown(full) || '<em>Empty response.</em>';
+    bubbleBody.innerHTML = renderMarkdown(full) || '<em>Empty response.</em>';
     chatHistory.push({ role: 'assistant', content: full });
-    setAiStatus(`Done · ${model}`);
+    renderSources(bubble, calls, meta);
+    const used = calls.length ? ` · ${calls.length} tool call${calls.length === 1 ? '' : 's'}` : ' · no tool calls';
+    setAiStatus(`Done · ${model}${used}`);
   } catch (err) {
-    bubble.textContent = `Error: ${err.message}`;
+    bubbleBody.textContent = `Error: ${err.message}`;
     bubble.classList.add('error');
     setAiStatus('Failed');
     showToast(`Analysis failed: ${err.message}`, 'error');
@@ -1055,6 +1147,7 @@ async function init() {
     }, null);
     showToast('Press Sync to load your Hevy data', 'info');
   }
+  loadAiPreview();
 }
 
 initInteractiveBackground();

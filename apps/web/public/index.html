@@ -179,6 +179,10 @@
               <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
               <p class="fineprint">Your Mistral API key is sent only with each chat request and is never stored by this app (kept in your browser's localStorage).</p>
             </details>
+            <details class="ai-key-details" id="ai-inspector">
+              <summary>What the AI can see</summary>
+              <div id="ai-inspector-body" class="ai-inspector"><p class="fineprint">Sync your Hevy data to inspect the AI contract.</p></div>
+            </details>
             <div id="chat-log" class="chat-log"></div>
             <div class="chat-input-row">
               <textarea id="ai-prompt" class="input textarea" rows="2" placeholder="Ask about your progress… (Enter to send, Shift+Enter for a new line)"></textarea>

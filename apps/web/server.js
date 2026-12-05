@@ -5,9 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { authorizeUrl, exchangeCode, HevyClient } from './lib/hevy.js';
 import { SecureFileStore, JsonCache } from './lib/store.js';
-import { computeOverview, buildAiContext, workoutStats } from './lib/analytics.js';
+import { computeOverview, workoutStats } from './lib/analytics.js';
 import { computeProgress } from './lib/progress.js';
 import { exerciseList, exerciseDetail, recentRecords } from './lib/exercises.js';
+import { SYSTEM_PROMPT, TOOL_DEFINITIONS, createToolRunner, estimateTokens } from './lib/coach.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -31,6 +32,8 @@ const config = {
   host: process.env.HOST || '127.0.0.1',
   sessionSecret: process.env.SESSION_SECRET || '',
   mistralModel: process.env.MISTRAL_MODEL || 'mistral-small-latest',
+  mistralMaxTokens: Number(process.env.MISTRAL_MAX_TOKENS || 2048),
+  mistralBaseUrl: (process.env.MISTRAL_BASE_URL || 'https://api.mistral.ai').replace(/\/+$/, ''),
 };
 
 if (!config.sessionSecret) {
@@ -245,6 +248,95 @@ async function doSyncUserData(session) {
   return data;
 }
 
+const MISTRAL_URL = `${config.mistralBaseUrl}/v1/chat/completions`;
+const AI_MAX_ROUNDS = 4;
+const AI_TOOL_RESULT_BUDGET = 40 * 1024;
+const AI_TOOL_RESULT_MAX = 12 * 1024;
+
+function parseToolArguments(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function requestMistral({ model, messages, apiKey, signal, tools }) {
+  const payload = {
+    model,
+    messages,
+    temperature: 0.2,
+    max_tokens: config.mistralMaxTokens,
+    stream: true,
+  };
+  if (tools?.length) {
+    payload.tools = tools;
+    payload.tool_choice = 'auto';
+    payload.parallel_tool_calls = true;
+  }
+  return fetch(MISTRAL_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+async function readMistralStream(resM, handlers = {}) {
+  const reader = resM.body.getReader();
+  const decoder = new TextDecoder();
+  const toolCalls = new Map();
+  let buffer = '';
+  let content = '';
+  let finishReason = null;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buffer.indexOf('\n\n')) !== -1) {
+      const raw = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      for (const line of raw.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        let chunk;
+        try {
+          chunk = JSON.parse(data);
+        } catch {
+          continue;
+        }
+        const choice = chunk.choices?.[0];
+        if (!choice) continue;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+        const delta = choice.delta ?? {};
+        for (const call of delta.tool_calls ?? []) {
+          const index = call.index ?? 0;
+          const current = toolCalls.get(index) ?? { id: '', name: '', arguments: '' };
+          if (call.id) current.id = call.id;
+          if (call.function?.name) current.name += call.function.name;
+          if (call.function?.arguments) current.arguments += call.function.arguments;
+          toolCalls.set(index, current);
+          handlers.onToolCall?.(current);
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+          content += delta.content;
+          handlers.onText?.(delta.content);
+        }
+      }
+    }
+  }
+  return {
+    content,
+    finishReason,
+    toolCalls: [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => call),
+  };
+}
+
 async function handleAnalyze(req, res, session) {
   const body = await readBody(req);
   const authHeader = String(req.headers.authorization || '');
@@ -265,41 +357,25 @@ async function handleAnalyze(req, res, session) {
   const cached = getCached(session);
   if (!cached) return sendJson(res, 409, { error: 'Sync your Hevy data first' });
 
-  const overview = computeOverview(cached.workouts);
-  const context = {
-    ...buildAiContext(cached.workouts, cached.measurements, overview),
-    progress: computeProgress(cached.workouts, cached.measurements),
-  };
-
-  const system = [
-    'You are Hevy Helper, a concise strength-training coach.',
-    "You receive a JSON snapshot of the user's Hevy data (workouts, monthly trend, exercise progress, body measurements) plus the conversation so far, so answer follow-up questions in context.",
-    'Answer in Markdown. Be specific: cite numbers from the data. Keep it focused and actionable.',
-    'Weights are in kg. If data is missing or ambiguous, say so instead of inventing it.',
-    `Hevy data snapshot (JSON):\n${JSON.stringify(context)}`,
-  ].join(' ');
-
-  const messages = [{ role: 'system', content: system }, ...history];
+  const runner = createToolRunner(cached);
+  const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120_000);
+  const timer = setTimeout(() => controller.abort(), 180_000);
   res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
-  try {
-    const resM = await fetch('https://api.mistral.ai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${mistralKey}`,
-      },
-      body: JSON.stringify({ model, messages, temperature: 0.4, stream: true }),
-      signal: controller.signal,
-    });
-    if (!resM.ok) {
-      await resM.body?.cancel().catch(() => {});
-      return sendJson(res, 502, { error: `Mistral request failed (HTTP ${resM.status})` });
-    }
+
+  const toolLog = [];
+  let budget = AI_TOOL_RESULT_BUDGET;
+  let promptChars = 0;
+  let rounds = 0;
+  let streamStarted = false;
+
+  const canWrite = () => !res.writableEnded && !res.destroyed;
+  const startStream = () => {
+    if (streamStarted || !canWrite()) return;
+    streamStarted = true;
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -307,44 +383,113 @@ async function handleAnalyze(req, res, session) {
       ...SECURITY_HEADERS,
     });
     res.write(`data: ${JSON.stringify({ model })}\n\n`);
-    const reader = resM.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    const finish = () => {
+  };
+  const emit = (payload) => {
+    startStream();
+    if (canWrite()) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  const runRound = async (tools) => {
+    promptChars += JSON.stringify({ messages, tools: tools ?? null }).length;
+    const upstream = await requestMistral({ model, messages, apiKey: mistralKey, signal: controller.signal, tools });
+    if (!upstream.ok) {
+      await upstream.body?.cancel().catch(() => {});
+      throw Object.assign(new Error(`Mistral request failed (HTTP ${upstream.status})`), { statusCode: 502 });
+    }
+    let sawToolCall = false;
+    let emittedText = false;
+    const round = await readMistralStream(upstream, {
+      onToolCall: () => {
+        if (sawToolCall) return;
+        sawToolCall = true;
+        if (emittedText) emit({ reset: true });
+        emittedText = false;
+      },
+      onText: (text) => {
+        if (sawToolCall) return;
+        emittedText = true;
+        emit({ delta: text });
+      },
+    });
+    return round;
+  };
+
+  try {
+    let round = await runRound(TOOL_DEFINITIONS);
+    rounds = 1;
+    while (round.toolCalls.length && rounds < AI_MAX_ROUNDS) {
+      messages.push({
+        role: 'assistant',
+        content: round.content || '',
+        tool_calls: round.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: call.arguments || '{}' },
+        })),
+      });
+      for (const call of round.toolCalls) {
+        if (!call.name) continue;
+        const args = parseToolArguments(call.arguments);
+        const encoded = JSON.stringify(runner.call(call.name, args));
+        const cap = Math.min(budget, AI_TOOL_RESULT_MAX);
+        const truncated = encoded.length > cap;
+        const payload = truncated
+          ? JSON.stringify({
+              error: 'result_too_large',
+              tool: call.name,
+              bytes: encoded.length,
+              hint: 'Narrow the request: fewer days, a smaller limit, or one exercise at a time.',
+            })
+          : encoded;
+        budget = Math.max(0, budget - payload.length);
+        const entry = { name: call.name, arguments: args, bytes: payload.length, truncated };
+        toolLog.push(entry);
+        emit({ tool: entry });
+        messages.push({ role: 'tool', name: call.name, tool_call_id: call.id || `call_${toolLog.length}`, content: payload });
+      }
+      rounds += 1;
+      round = await runRound(TOOL_DEFINITIONS);
+    }
+    if (round.toolCalls.length) {
+      messages.push({
+        role: 'assistant',
+        content: round.content || '',
+        tool_calls: round.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: call.arguments || '{}' },
+        })),
+      });
+      messages.push({
+        role: 'user',
+        content: 'Tool budget exhausted. Answer now using only the tool results above and state explicitly what you could not determine.',
+      });
+      await runRound(null);
+    }
+    emit({
+      meta: {
+        rounds,
+        toolCalls: toolLog.length,
+        promptTokensEst: estimateTokens(promptChars),
+        promptChars,
+        toolResultBytes: AI_TOOL_RESULT_BUDGET - budget,
+        dataSyncedAt: cached.syncedAt ?? null,
+      },
+    });
+    if (canWrite()) {
       res.write('data: [DONE]\n\n');
       res.end();
-    };
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buffer.indexOf('\n\n')) !== -1) {
-        const raw = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        for (const line of raw.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (data === '[DONE]') {
-            finish();
-            return;
-          }
-          try {
-            const chunk = JSON.parse(data);
-            const delta = chunk.choices?.[0]?.delta?.content;
-            if (delta) res.write(`data: ${JSON.stringify({ delta })}\n\n`);
-          } catch {
-            // ignore keep-alive comments
-          }
-        }
-      }
     }
-    finish();
   } catch (err) {
-    const msg = err.name === 'AbortError' ? 'Mistral request timed out' : 'Mistral request failed';
-    if (!res.headersSent) {
+    const msg =
+      err.name === 'AbortError'
+        ? 'Mistral request timed out'
+        : err.statusCode === 502
+          ? err.message
+          : 'Mistral request failed';
+    if (!streamStarted && !res.headersSent) {
       sendJson(res, 502, { error: msg });
-    } else {
+    } else if (canWrite()) {
       res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
       res.end();
     }
@@ -354,6 +499,42 @@ async function handleAnalyze(req, res, session) {
 }
 
 const routes = {
+  'GET /api/analyze/preview': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet \u2014 sync first' });
+    const syncedAt = cached.syncedAt ?? null;
+    const ageHours = syncedAt ? Math.round((Date.now() - new Date(syncedAt).getTime()) / 3_600_000) : null;
+    const contract = { systemPrompt: SYSTEM_PROMPT, tools: TOOL_DEFINITIONS };
+    const chars = JSON.stringify(contract).length;
+    sendJson(res, 200, {
+      model: config.mistralModel,
+      maxTokens: config.mistralMaxTokens,
+      systemPrompt: SYSTEM_PROMPT,
+      tools: TOOL_DEFINITIONS.map((t) => ({
+        name: t.function.name,
+        description: t.function.description,
+        parameters: t.function.parameters,
+      })),
+      toolCount: TOOL_DEFINITIONS.length,
+      contractChars: chars,
+      contractTokensEst: estimateTokens(chars),
+      limits: {
+        maxRounds: AI_MAX_ROUNDS,
+        toolResultBudgetBytes: AI_TOOL_RESULT_BUDGET,
+        perToolResultMaxBytes: AI_TOOL_RESULT_MAX,
+      },
+      data: {
+        workouts: cached.workouts?.length ?? 0,
+        measurements: cached.measurements?.length ?? 0,
+        syncedAt,
+        ageHours,
+        stale: ageHours == null || ageHours > 24,
+        syncMode: cached.syncMode ?? null,
+        cachedBytes: JSON.stringify(cached).length,
+      },
+    });
+  },
+
   'GET /api/me': (req, res, session) => {
     sendJson(res, 200, {
       loggedIn: true,
