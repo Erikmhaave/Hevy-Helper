@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 
-let state = { page: 1, query: '', overview: null };
+let state = { page: 1, query: '' };
 
 function showToast(msg, kind = 'info') {
   const region = $('toast-region');
@@ -162,9 +162,9 @@ function est1rm(weightKg, reps) {
 
 const exState = { query: '', sort: 'volume', list: null };
 
-async function loadExerciseBrowser(force = false) {
+async function loadExerciseBrowser() {
   const el = $('exercise-browser');
-  if (!force && exState.list) return renderExerciseCards();
+  if (exState.list) return renderExerciseCards();
   el.innerHTML = '<div class="skeleton sk-200"></div>';
   try {
     const data = await api('/api/exercises');
@@ -448,7 +448,7 @@ async function loadWorkouts() {
   } else {
     el.innerHTML = data.workouts
       .map(
-        (w) => `<div class="workout-item" data-id="${escapeHtml(w.id)}">
+        (w) => `<div class="workout-item">
         <div class="workout-head" role="button" tabindex="0" aria-label="Toggle workout details">
           <span class="workout-title">${escapeHtml(w.title || 'Workout')}</span>
           <span class="workout-summary">${w.stats.sets} sets · ${fmtInt(w.stats.reps)} reps · ${fmtInt(w.stats.volumeKg)} kg${w.stats.durationMin ? ` · ${fmtHours(w.stats.durationMin)}` : ''}${w.stats.avgRpe ? ` · RPE ${w.stats.avgRpe}` : ''}${w.stats.densityKgPerMin ? ` · ${w.stats.densityKgPerMin} kg/min` : ''}</span>
@@ -565,7 +565,7 @@ function renderMeasurements(measurements) {
   chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
     ${grid}
     <polyline points="${points}" fill="none" stroke="#4ade80" stroke-width="2"/>
-    ${series.map((m, i) => `<circle class="chart-dot" data-tip="${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg" cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
+    ${series.map((m, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(m.weight_kg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(m.date)}: ${escapeHtml(m.weight_kg)} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#98a1b3" text-anchor="end">${escapeHtml(series[series.length - 1].date)}</text>
     <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
@@ -616,7 +616,7 @@ function renderWeightProgress(w) {
     ${grid}
     <polyline points="${pts}" fill="none" stroke="#4ade80" stroke-width="2"/>
     <line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${projEndX.toFixed(1)}" y2="${projEndY.toFixed(1)}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4"/>
-    ${series.map((s, i) => `<circle class="chart-dot" data-tip="${escapeHtml(s.date)}: ${s.weightKg} kg" cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
+    ${series.map((s, i) => `<circle class="chart-dot" cx="${sx(i).toFixed(1)}" cy="${sy(s.weightKg).toFixed(1)}" r="4" fill="#4ade80"><title>${escapeHtml(s.date)}: ${s.weightKg} kg</title></circle>`).join('')}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="#98a1b3">${escapeHtml(series[0].date)}</text>
     <text x="${W - PR}" y="${H - 16}" font-size="10" fill="#fbbf24" text-anchor="end">+12w projection</text>
     <text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="#626b7d" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">Weight (kg)</text>
@@ -793,9 +793,7 @@ async function sync() {
   try {
     const data = await api('/api/sync', { method: 'POST', body: '{}' });
     $('sync-status').textContent = `Synced ${data.syncedAt.slice(0, 19).replace('T', ' ')} (${data.mode}, ${data.workouts} workouts)`;
-    state.overview = data.overview;
     renderAll(data.overview, null);
-    loadProgress();
     loadAiPreview();
     showToast(`Synced ${data.workouts} workouts (${data.mode})`, 'success');
   } catch (err) {
@@ -1304,7 +1302,6 @@ async function init() {
     $('sync-status').textContent = overview.syncedAt
       ? `Last sync ${overview.syncedAt.slice(0, 19).replace('T', ' ')}`
       : '';
-    state.overview = overview.overview;
     renderAll(overview.overview, overview.measurements);
   } catch {
     renderAll({
