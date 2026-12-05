@@ -822,21 +822,149 @@ function renderAll(overview, measurements) {
   loadProgress();
 }
 
-function renderMarkdown(md) {
-  let html = escapeHtml(md);
-  html = html
-    .replace(/^### (.*)$/gm, '<h3>$1</h3>')
-    .replace(/^## (.*)$/gm, '<h3>$1</h3>')
-    .replace(/^# (.*)$/gm, '<h3>$1</h3>')
+function renderInline(text) {
+  const codes = [];
+  let out = text.replace(/`([^`\n]+)`/g, (_, code) => {
+    codes.push(code);
+    return `\u0000${codes.length - 1}\u0000`;
+  });
+  out = out
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/^- (.*)$/gm, '<li>$1</li>')
-    .replace(/^\d+\. (.*)$/gm, '<li>$1</li>')
-    .replace(/(<li>[\s\S]*?<\/li>)/g, '<ul>$1</ul>')
-    .replace(/<\/ul>\s*<ul>/g, '')
-    .replace(/\n{2,}/g, '<br/><br/>')
-    .replace(/\n/g, '<br/>');
-  return html;
+    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+    .replace(/(^|[\s(])\*(?!\s)([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/(^|[\s(])_(?!\s)([^_\n]+?)_(?!_)/g, '$1<em>$2</em>')
+    .replace(/\\\*/g, '*')
+    .replace(/\\_/g, '_');
+  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+}
+
+function isTableSeparator(line) {
+  return /^[\s|:-]+$/.test(line) && line.includes('-') && line.includes('|');
+}
+
+function renderTableRow(line) {
+  return line
+    .replace(/^\s*\|/, '')
+    .replace(/\|\s*$/, '')
+    .split('|')
+    .map((cell) => cell.trim());
+}
+
+function renderMarkdown(md) {
+  const lines = escapeHtml(md).replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let list = null;
+  let paragraph = [];
+  let code = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    out.push(`<p>${paragraph.map(renderInline).join('<br/>')}</p>`);
+    paragraph = [];
+  };
+  const closeList = () => {
+    if (!list) return;
+    out.push(`</${list}>`);
+    list = null;
+  };
+  const openList = (type) => {
+    if (list === type) return;
+    closeList();
+    out.push(`<${type}>`);
+    list = type;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    const line = raw.replace(/\s+$/, '');
+
+    if (/^\s*(```|~~~)/.test(line)) {
+      if (code) {
+        out.push(`<pre><code>${code.join('\n')}</code></pre>`);
+        code = null;
+      } else {
+        flushParagraph();
+        closeList();
+        code = [];
+      }
+      continue;
+    }
+    if (code) {
+      code.push(raw);
+      continue;
+    }
+
+    if (!line.trim()) {
+      flushParagraph();
+      closeList();
+      continue;
+    }
+
+    if (line.includes('|') && isTableSeparator((lines[i + 1] ?? '').replace(/\s+$/, ''))) {
+      flushParagraph();
+      closeList();
+      const head = renderTableRow(line);
+      out.push(`<table><thead><tr>${head.map((c) => `<th>${renderInline(c)}</th>`).join('')}</tr></thead><tbody>`);
+      i += 1;
+      while (i + 1 < lines.length && lines[i + 1].includes('|')) {
+        i += 1;
+        const cells = renderTableRow(lines[i]);
+        if (!cells.some((c) => c)) break;
+        out.push(`<tr>${cells.map((c) => `<td>${renderInline(c)}</td>`).join('')}</tr>`);
+      }
+      out.push('</tbody></table>');
+      continue;
+    }
+
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const tag = heading[1].length >= 4 ? 'h4' : 'h3';
+      out.push(`<${tag}>${renderInline(heading[2])}</${tag}>`);
+      continue;
+    }
+
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      flushParagraph();
+      closeList();
+      out.push('<hr/>');
+      continue;
+    }
+
+    const quote = line.match(/^\s{0,3}&gt;\s?(.*)$/);
+    if (quote) {
+      flushParagraph();
+      closeList();
+      out.push(`<blockquote>${renderInline(quote[1])}</blockquote>`);
+      continue;
+    }
+
+    const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
+    if (bullet) {
+      flushParagraph();
+      openList('ul');
+      out.push(`<li>${renderInline(bullet[1])}</li>`);
+      continue;
+    }
+
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (numbered) {
+      flushParagraph();
+      openList('ol');
+      out.push(`<li>${renderInline(numbered[1])}</li>`);
+      continue;
+    }
+
+    paragraph.push(line.trim());
+  }
+
+  if (code) out.push(`<pre><code>${code.join('\n')}</code></pre>`);
+  flushParagraph();
+  closeList();
+  return out.join('');
 }
 
 const chatHistory = [];
@@ -977,6 +1105,16 @@ async function sendChat() {
   const calls = [];
   let meta = null;
   let full = '';
+  let paintQueued = false;
+  const schedulePaint = () => {
+    if (paintQueued) return;
+    paintQueued = true;
+    requestAnimationFrame(() => {
+      paintQueued = false;
+      bubbleBody.innerHTML = renderMarkdown(full);
+      $('chat-log').scrollTop = $('chat-log').scrollHeight;
+    });
+  };
   try {
     const res = await fetch('/api/analyze', {
       method: 'POST',
@@ -1024,10 +1162,8 @@ async function sendChat() {
             continue;
           }
           if (typeof chunk.delta === 'string' && chunk.delta) {
-            if (!full) bubbleBody.textContent = '';
             full += chunk.delta;
-            bubbleBody.textContent = full;
-            $('chat-log').scrollTop = $('chat-log').scrollHeight;
+            schedulePaint();
           }
         }
       }
