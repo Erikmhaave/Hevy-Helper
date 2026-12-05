@@ -8,7 +8,10 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 </head>
 <body>
-  <div id="bg-glow" class="bg-glow" aria-hidden="true"></div>
+  <div class="bg-scene" aria-hidden="true">
+    <div class="bg-grid"></div>
+    <div id="bg-glow" class="bg-glow"></div>
+  </div>
   <div id="login-view" class="login-view hidden">
     <div class="login-card">
       <div class="logo">🏋️</div>
@@ -176,8 +179,12 @@
             </div>
             <details class="ai-key-details">
               <summary>API key</summary>
-              <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
+              <div class="ai-key-row">
+                <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
+                <button class="btn btn-ghost" id="test-key-btn" type="button">Test</button>
+              </div>
               <p class="fineprint">Your Mistral API key is sent only with each chat request and is never stored by this app (kept in your browser's localStorage).</p>
+              <p class="fineprint" id="key-status"></p>
             </details>
             <details class="ai-key-details" id="ai-inspector">
               <summary>What the AI can see</summary>

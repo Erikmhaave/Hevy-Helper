@@ -615,6 +615,11 @@ body {
 .ai-key-details summary { cursor: pointer; font-weight: 500; color: var(--text-dim); }
 .ai-key-details summary:hover { color: var(--text); }
 .ai-key-details .input { margin: 8px 0 6px; }
+.ai-key-row { display: flex; align-items: center; gap: 8px; }
+.ai-key-row .input { flex: 1; }
+.ai-key-row .btn { flex-shrink: 0; margin: 8px 0 6px; }
+.key-ok { color: var(--green); }
+.key-bad { color: var(--danger); }
 
 .ai-inspector { font-size: 12.5px; color: var(--text-dim); }
 .ai-inspector > p:first-child { margin: 8px 0 0; }
@@ -908,15 +913,51 @@ select.input option { background: var(--surface); color: var(--text); }
 
 /* ---------- Interactive background ---------- */
 
-.bg-glow {
+.bg-scene {
   position: fixed;
   inset: 0;
   z-index: -1;
   pointer-events: none;
+  overflow: hidden;
   background:
-    radial-gradient(560px circle at var(--gx, 50%) var(--gy, 30%), rgba(124, 155, 255, 0.09), transparent 65%),
-    radial-gradient(900px circle at 80% 110%, rgba(74, 222, 128, 0.05), transparent 60%),
-    radial-gradient(700px circle at 10% -10%, rgba(251, 191, 36, 0.04), transparent 55%);
+    radial-gradient(880px circle at 84% 112%, rgba(74, 222, 128, 0.03), transparent 62%),
+    radial-gradient(700px circle at 4% -14%, rgba(251, 191, 36, 0.022), transparent 58%);
+}
+.bg-grid {
+  position: absolute;
+  inset: -48px;
+  transform: translate3d(var(--gpx, 0px), var(--gpy, 0px), 0);
+  background-image:
+    radial-gradient(circle, rgba(233, 236, 242, 0.05) 1px, transparent 1.7px),
+    radial-gradient(circle, rgba(124, 155, 255, 0.055) 1px, transparent 1.7px);
+  background-size: 34px 34px, 116px 116px;
+  background-position: center, center;
+  will-change: transform;
+}
+.bg-glow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 880px;
+  height: 880px;
+  margin: -440px 0 0 -440px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(124, 155, 255, 0.07) 0%,
+    rgba(124, 155, 255, 0.035) 30%,
+    rgba(124, 155, 255, 0.01) 56%,
+    transparent 72%
+  );
+  transform: translate3d(var(--gx, -50vw), var(--gy, -50vh), 0);
+  opacity: 0;
+  transition: opacity 0.45s ease;
+  will-change: transform, opacity;
+}
+.bg-glow.is-active { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .bg-grid { transform: none; }
+  .bg-glow { transition: none; }
 }
 .card, .stat, .ex-card {
   position: relative;

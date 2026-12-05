@@ -112,6 +112,11 @@ the final `meta` event carries round count, estimated prompt tokens and the cach
 cache freshness and size, and backs the **What the AI can see** panel. That endpoint is the answer
 to “what is actually sent?” — it is the same object the loop uses, with no extra hiding.
 
+`POST /api/analyze/verify` checks a key against `GET /v1/models` without spending tokens and backs
+the **Test** button in the API key panel. Failures from Mistral are surfaced with the upstream
+message and a hint instead of a bare status code: `401` means the key itself was rejected, `422`
+means the selected model refused the tool-calling parameters.
+
 ## API used
 
 | Purpose | Endpoint |

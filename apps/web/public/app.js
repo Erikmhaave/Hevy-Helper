@@ -922,6 +922,40 @@ async function loadAiPreview() {
   }
 }
 
+async function testKey() {
+  const key = $('mistral-key').value.trim();
+  const status = $('key-status');
+  const btn = $('test-key-btn');
+  if (!key) {
+    status.className = 'fineprint key-bad';
+    status.textContent = 'Paste your Mistral API key first.';
+    return;
+  }
+  btn.disabled = true;
+  status.className = 'fineprint';
+  status.textContent = 'Checking key against the Mistral API\u2026';
+  try {
+    const res = await fetch('/api/analyze/verify', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.ok) {
+      const sample = (data.sample ?? []).slice(0, 3).join(', ');
+      status.className = 'fineprint key-ok';
+      status.textContent = `Key works \u2014 ${data.models} models available${sample ? ` (${sample}\u2026)` : ''}.`;
+    } else {
+      status.className = 'fineprint key-bad';
+      status.textContent = `Key rejected: ${data.message || `HTTP ${data.status}`}${data.hint ? ` \u2014 ${data.hint}` : ''}`;
+    }
+  } catch (err) {
+    status.className = 'fineprint key-bad';
+    status.textContent = `Key check failed: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function sendChat() {
   const key = $('mistral-key').value.trim();
   const model = $('mistral-model').value.trim();
@@ -1020,37 +1054,34 @@ function setAiStatus(msg) {
 }
 
 function initInteractiveBackground() {
+  const glow = $('bg-glow');
+  const grid = document.querySelector('.bg-grid');
   const finePointer = window.matchMedia?.('(pointer: fine)').matches;
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  const glow = $('bg-glow');
-  if (glow && finePointer && !reducedMotion) {
-    let tx = window.innerWidth / 2;
-    let ty = window.innerHeight * 0.3;
-    let x = tx;
-    let y = ty;
-    let raf = null;
-    const loop = () => {
-      raf = requestAnimationFrame(() => {
-        x += (tx - x) * 0.08;
-        y += (ty - y) * 0.08;
-        glow.style.setProperty('--gx', `${x.toFixed(0)}px`);
-        glow.style.setProperty('--gy', `${y.toFixed(0)}px`);
-        raf = Math.abs(tx - x) + Math.abs(ty - y) > 0.5 ? requestAnimationFrame(loop) : null;
-      });
-    };
-    window.addEventListener('pointermove', (e) => {
-      tx = e.clientX;
-      ty = e.clientY;
-      if (!raf) loop();
-    });
-  }
-  document.addEventListener('pointermove', (e) => {
-    const card = e.target?.closest?.('.card');
-    if (!card) return;
-    const rect = card.getBoundingClientRect();
-    card.style.setProperty('--mx', `${e.clientX - rect.left}px`);
-    card.style.setProperty('--my', `${e.clientY - rect.top}px`);
-  });
+  const tracking = !!glow && finePointer && !reducedMotion;
+
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      if (tracking) {
+        glow.classList.add('is-active');
+        glow.style.setProperty('--gx', `${Math.round(e.clientX)}px`);
+        glow.style.setProperty('--gy', `${Math.round(e.clientY)}px`);
+        if (grid) {
+          const nx = e.clientX / window.innerWidth - 0.5;
+          const ny = e.clientY / window.innerHeight - 0.5;
+          grid.style.setProperty('--gpx', `${(-nx * 18).toFixed(1)}px`);
+          grid.style.setProperty('--gpy', `${(-ny * 18).toFixed(1)}px`);
+        }
+      }
+      const card = e.target?.closest?.('.card');
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+      card.style.setProperty('--my', `${e.clientY - rect.top}px`);
+    },
+    { passive: true },
+  );
 }
 
 async function init() {
@@ -1091,6 +1122,7 @@ async function init() {
     renderExerciseCards();
   });
   $('analyze-btn').addEventListener('click', sendChat);
+  $('test-key-btn').addEventListener('click', testKey);
   $('new-chat-btn').addEventListener('click', () => {
     chatHistory.length = 0;
     $('chat-log').innerHTML = '';

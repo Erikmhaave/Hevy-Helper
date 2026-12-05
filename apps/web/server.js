@@ -253,6 +253,39 @@ const AI_MAX_ROUNDS = 4;
 const AI_TOOL_RESULT_BUDGET = 40 * 1024;
 const AI_TOOL_RESULT_MAX = 12 * 1024;
 
+async function readErrorDetail(upstream) {
+  let raw = '';
+  try {
+    raw = await upstream.text();
+  } catch {
+    return '';
+  }
+  const text = raw.slice(0, 800);
+  try {
+    const parsed = JSON.parse(text);
+    const detail =
+      (typeof parsed.message === 'string' && parsed.message) ||
+      (typeof parsed.error === 'string' && parsed.error) ||
+      (parsed.error && typeof parsed.error.message === 'string' && parsed.error.message) ||
+      (typeof parsed.detail === 'string' && parsed.detail) ||
+      '';
+    return String(detail).replace(/\s+/g, ' ').slice(0, 240);
+  } catch {
+    return text.replace(/\s+/g, ' ').slice(0, 240);
+  }
+}
+
+function mistralErrorHint(status) {
+  if (status === 401 || status === 403) {
+    return 'the API key was rejected — check it in the API key panel; it must be a Mistral API key from console.mistral.ai';
+  }
+  if (status === 404) return 'model or endpoint not found — pick another model from the dropdown';
+  if (status === 422) return 'the selected model rejected these parameters — try mistral-large-latest';
+  if (status === 429) return 'Mistral rate limit — retry in a moment';
+  if (status >= 500) return 'Mistral had a server error — retry in a moment';
+  return 'see the message above';
+}
+
 function parseToolArguments(raw) {
   const text = String(raw ?? '').trim();
   if (!text) return {};
@@ -393,8 +426,12 @@ async function handleAnalyze(req, res, session) {
     promptChars += JSON.stringify({ messages, tools: tools ?? null }).length;
     const upstream = await requestMistral({ model, messages, apiKey: mistralKey, signal: controller.signal, tools });
     if (!upstream.ok) {
-      await upstream.body?.cancel().catch(() => {});
-      throw Object.assign(new Error(`Mistral request failed (HTTP ${upstream.status})`), { statusCode: 502 });
+      const detail = await readErrorDetail(upstream);
+      const message =
+        `Mistral request failed (HTTP ${upstream.status})` +
+        (detail ? `: ${detail}` : '') +
+        ` — ${mistralErrorHint(upstream.status)}`;
+      throw Object.assign(new Error(message), { statusCode: 502 });
     }
     let sawToolCall = false;
     let emittedText = false;
@@ -498,7 +535,40 @@ async function handleAnalyze(req, res, session) {
   }
 }
 
+async function handleVerifyKey(req, res) {
+  const authHeader = String(req.headers.authorization || '');
+  const mistralKey = (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '').trim();
+  if (!mistralKey) return sendJson(res, 400, { error: 'Mistral API key is required' });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const upstream = await fetch(`${config.mistralBaseUrl}/v1/models`, {
+      headers: { Authorization: `Bearer ${mistralKey}` },
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      const detail = await readErrorDetail(upstream);
+      return sendJson(res, 200, {
+        ok: false,
+        status: upstream.status,
+        message: detail || `HTTP ${upstream.status}`,
+        hint: mistralErrorHint(upstream.status),
+      });
+    }
+    const body = await upstream.json().catch(() => ({}));
+    const models = Array.isArray(body.data) ? body.data.map((m) => m.id).filter(Boolean) : [];
+    return sendJson(res, 200, { ok: true, status: upstream.status, models: models.length, sample: models.slice(0, 6) });
+  } catch (err) {
+    const message = err.name === 'AbortError' ? 'Key check timed out' : 'Could not reach the Mistral API';
+    return sendJson(res, 200, { ok: false, status: 0, message });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const routes = {
+  'POST /api/analyze/verify': (req, res) => handleVerifyKey(req, res),
+
   'GET /api/analyze/preview': (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet \u2014 sync first' });
