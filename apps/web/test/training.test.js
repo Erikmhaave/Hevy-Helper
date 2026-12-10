@@ -79,7 +79,9 @@ test('exercise detail includes warm-up ramp and projection', () => {
   const bench = list.find((entry) => entry.title === 'Bench Press (Barbell)');
   const detail = exerciseDetailFor(ctx, bench.key);
   assert.ok(detail.sessions.length >= 10);
+  assert.ok(Array.isArray(detail.warmup), 'warmup must stay an array for the API and the UI');
   assert.ok(detail.warmup.length > 0);
+  assert.equal(typeof detail.lastWorkingWeightKg, 'number');
   assert.ok(detail.warmup.every((step) => step.weightKg < detail.bestWeightKg));
   assert.ok(detail.projection.length === 3);
   assert.ok(detail.prs.length > 0);

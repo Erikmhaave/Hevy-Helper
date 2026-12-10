@@ -1,4 +1,4 @@
-import { dayKey, round1, round2, todayKey, addDays, daysBetween, sortByDateAsc } from './util.js';
+import { dayKey, round1, todayKey, addDays, daysBetween, sortByDateAsc } from './util.js';
 import { exerciseKeyOf } from './context.js';
 import { warmupRamp, MAX_1RM_REPS } from './strength.js';
 import { linearRegression } from './progress.js';
@@ -337,6 +337,7 @@ export function exerciseDetailFor(ctx, key, { sessionLimit = 60 } = {}) {
     recommendation: progression.message,
     e1rmBand: last?.topSet?.band ?? null,
     warmup: topWeight > 0 ? warmupRamp(topWeight) : [],
+    lastWorkingWeightKg: topWeight > 0 ? round1(topWeight) : null,
     lastDone: entry.lastDone,
     maxReps: MAX_1RM_REPS,
   };
@@ -398,12 +399,4 @@ export function personalRecordsFor(ctx, key) {
     latestByKind: byKind,
     history: entry.prs.slice().reverse(),
   };
-}
-
-export function warmupFor(ctx, key) {
-  const entry = findExerciseEntry(ctx, key);
-  if (!entry) return null;
-  const last = entry.sessions[entry.sessions.length - 1];
-  const weight = last?.topSet?.weightKg ?? 0;
-  return { exercise: entry.title, workingWeightKg: weight, ramp: warmupRamp(weight), estimateKg: round2(weight) };
 }

@@ -228,6 +228,35 @@ test('end-to-end: server plus every dashboard page renders with real payloads', 
   assert.ok(registry.get('records-table').innerHTML.includes('records-row'), 'records table renders');
   assert.ok(registry.get('records-timeline').innerHTML.includes('timeline-item'), 'PR timeline renders');
 
+  const listPayload = await (await fetch(`${BASE}/api/exercises`)).json();
+  const firstKey = listPayload.exercises[0].key;
+  const detailPayload = await (await fetch(`${BASE}/api/exercises/detail?key=${encodeURIComponent(firstKey)}`)).json();
+  assert.ok(Array.isArray(detailPayload.warmup), `detail.warmup must be an array, got ${typeof detailPayload.warmup}`);
+  assert.equal(typeof detailPayload.lastWorkingWeightKg, 'number');
+  const { renderExerciseDetail } = await import(
+    pathToFileURL(path.join(webRoot, 'public', 'src', 'js', 'exercises.js')).href
+  );
+  const card = new StubElement();
+  renderExerciseDetail(card, detailPayload);
+  assert.ok(card.innerHTML.includes('Warm-up ramp'), 'exercise detail must render the warm-up ramp');
+  assert.ok(card.innerHTML.includes('Recent sessions'));
+
+  const shapes = [
+    ['/api/balance', (payload) => Array.isArray(payload.balance.muscles) && Array.isArray(payload.gaps)],
+    ['/api/today', (payload) => Array.isArray(payload.focus) && Array.isArray(payload.exercises) && Array.isArray(payload.rationale)],
+    ['/api/progress', (payload) => Array.isArray(payload.exercises) && Array.isArray(payload.load.weeklySeries) && Array.isArray(payload.measurements.fields)],
+    ['/api/records', (payload) => Array.isArray(payload.recent) && Array.isArray(payload.allTime)],
+    ['/api/routines', (payload) => Array.isArray(payload.routines)],
+    ['/api/quality', (payload) => Array.isArray(payload.checks) && Array.isArray(payload.issues)],
+    ['/api/compare?days=28', (payload) => Array.isArray(payload.liftShift) && Array.isArray(payload.muscleShift)],
+    ['/api/exercises', (payload) => Array.isArray(payload.exercises)],
+    ['/api/workouts?page=1&pageSize=5', (payload) => Array.isArray(payload.workouts)],
+  ];
+  for (const [path, isValid] of shapes) {
+    const payload = await (await fetch(`${BASE}${path}`)).json();
+    assert.ok(isValid(payload), `${path} payload shape drifted`);
+  }
+
   const goalsPut = await fetch(`${BASE}/api/goals`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

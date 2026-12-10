@@ -172,7 +172,8 @@ export function renderExerciseDetail(el, detail) {
     .slice(0, 6)
     .map((pr) => `<li><span>${prLabel(pr)}</span><span class="fineprint">${pr.date}</span></li>`)
     .join('');
-  const warmup = (detail.warmup ?? [])
+  const ramp = Array.isArray(detail.warmup) ? detail.warmup : (detail.warmup?.ramp ?? []);
+  const warmup = ramp
     .map((step) => `<span class="warmup-chip">${fmtWeight(step.weightKg)} × ${step.reps} <span class="fineprint">${step.pct}%</span></span>`)
     .join('');
   const sessions = (detail.sessions ?? [])

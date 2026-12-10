@@ -1,7 +1,7 @@
 import { createTrainingContext } from './context.js';
 import { computeOverview } from './analytics.js';
 import { computeProgress } from './progress.js';
-import { allTimeRecords, exerciseDetailFor, exerciseList, personalRecordsFor, recordTimeline, warmupFor } from './exercises.js';
+import { allTimeRecords, exerciseDetailFor, exerciseList, personalRecordsFor, recordTimeline } from './exercises.js';
 import {
   antagonistReport,
   detectSplit,
@@ -90,9 +90,6 @@ export function createDerived(cached, { userKey = 'anon' } = {}) {
     },
     exerciseRecords(key) {
       return personalRecordsFor(ctx, key);
-    },
-    warmup(key) {
-      return warmupFor(ctx, key);
     },
   };
 }

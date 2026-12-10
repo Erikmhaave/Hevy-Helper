@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { authorizeUrl, exchangeCode, HevyClient, ScopeError } from './lib/hevy.js';
 import { SecureFileStore, JsonCache } from './lib/store.js';
 import { workoutStats } from './lib/analytics.js';
-import { exerciseDetailFor, personalRecordsFor, recordTimeline, allTimeRecords, warmupFor } from './lib/exercises.js';
+import { exerciseDetailFor, personalRecordsFor, recordTimeline, allTimeRecords } from './lib/exercises.js';
 import { SYSTEM_PROMPT, TOOL_DEFINITIONS, createToolRunner, estimateTokens } from './lib/coach.js';
 import { getDerived, invalidateDerived } from './lib/derived.js';
 import { muscleBalance, recommendToday, detectSplit, trainingGaps, volumeLandmarkReport, antagonistReport } from './lib/balance.js';
@@ -945,7 +945,7 @@ const routes = {
     const key = url.searchParams.get('key') || '';
     const detail = exerciseDetailFor(derived.ctx, key);
     if (!detail) return sendJson(res, 404, { error: 'Exercise not found' });
-    sendJson(res, 200, { ...detail, records: personalRecordsFor(derived.ctx, key), warmup: warmupFor(derived.ctx, key) });
+    sendJson(res, 200, { ...detail, records: personalRecordsFor(derived.ctx, key) });
   },
 
   'GET /api/records': (req, res, session, url) => {
