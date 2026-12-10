@@ -1,4 +1,4 @@
-import { $, api, emptyState, escapeHtml, fmtDate, fmtInt, fmtNum, fmtVolume, fmtWeight, state, unitLabel, toDisplay } from './core.js';
+import { $, api, emptyState, escapeHtml, fmtDate, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, state, unitLabel, toDisplay } from './core.js';
 import { renderLineChart, SVG } from './charts.js';
 
 export async function loadExerciseBrowser() {
@@ -13,6 +13,8 @@ export async function loadExerciseBrowser() {
     const data = await api('/api/exercises');
     state.exList = data.exercises ?? [];
     state.exTaxonomy = data.taxonomy;
+    const filter = $('exercise-muscle');
+    if (filter) filter.dataset.filled = '';
     populateMuscleFilter(state.exList);
     const options = $('exercise-options');
     if (options) options.innerHTML = state.exList.map((exercise) => `<option value="${escapeHtml(exercise.title)}"></option>`).join('');
@@ -32,7 +34,7 @@ function populateMuscleFilter(list) {
   select.dataset.filled = '1';
 }
 
-export function sortExercises(list) {
+function sortExercises(list) {
   const sorted = [...list];
   switch (state.exSort) {
     case 'sessions':
@@ -127,25 +129,10 @@ export function renderExerciseCards() {
   });
 }
 
-export function trendLabel(trend) {
+function trendLabel(trend) {
   if (!trend || trend.slopeKgPerWeek == null) return 'insufficient data';
   const arrow = trend.slopeKgPerWeek > 0 ? '+' : '';
   return `${arrow}${fmtWeight(trend.slopeKgPerWeek, 2)}/wk${trend.r2 != null ? ` (R² ${trend.r2})` : ''}`;
-}
-
-export function prLabel(record) {
-  switch (record.kind) {
-    case 'weight':
-      return `heaviest set · ${fmtWeight(record.value)}`;
-    case 'reps':
-      return `most reps · ${record.value} @ ${fmtWeight(record.weightKg)}`;
-    case 'e1rm':
-      return `est. 1RM · ${fmtWeight(record.value)}`;
-    case 'sessionVolume':
-      return `session volume · ${fmtVolume(record.value)}`;
-    default:
-      return `${record.kind} · ${record.value}`;
-  }
 }
 
 export function renderExerciseDetail(el, detail) {
@@ -163,14 +150,14 @@ export function renderExerciseDetail(el, detail) {
           ? `${fmtWeight(detail.progression.targetWeightKg)} × ${detail.progression.targetReps}`
           : '—',
     },
-    { label: 'Muscles', value: [detail.muscles?.primary, ...(detail.muscles?.secondary ?? [])].filter(Boolean).join(', ') },
+    { label: 'Muscles', value: [detail.muscles?.primary, ...(detail.muscles?.secondary ?? [])].filter(Boolean).join(', '), wide: true },
   ];
   const projection = (detail.projection ?? [])
     .map((point) => `<div class="measure-chip"><div class="m-label">+${point.weeks}w est. 1RM</div><div class="m-value">${fmtWeight(point.e1rmKg)}</div></div>`)
     .join('');
   const prs = (detail.prs ?? [])
     .slice(0, 6)
-    .map((pr) => `<li><span>${prLabel(pr)}</span><span class="fineprint">${pr.date}</span></li>`)
+    .map((pr) => `<li><span>${formatRecord(pr)}</span><span class="fineprint">${pr.date}</span></li>`)
     .join('');
   const ramp = Array.isArray(detail.warmup) ? detail.warmup : (detail.warmup?.ramp ?? []);
   const warmup = ramp
@@ -194,7 +181,10 @@ export function renderExerciseDetail(el, detail) {
 
   el.innerHTML = `
     <div class="measurements measure-grid">${chips
-      .map((chip) => `<div class="measure-chip"><div class="m-label">${escapeHtml(chip.label)}</div><div class="m-value">${escapeHtml(String(chip.value ?? '—'))}</div></div>`)
+      .map(
+        (chip) =>
+          `<div class="measure-chip${chip.wide ? ' wide' : ''}"><div class="m-label">${escapeHtml(chip.label)}</div><div class="m-value">${escapeHtml(String(chip.value ?? '—'))}</div></div>`,
+      )
       .join('')}</div>
     <p class="fineprint recommendation">${escapeHtml(detail.recommendation ?? '')}</p>
     ${warmup ? `<div class="warmup-row"><span class="fineprint">Warm-up ramp:</span> ${warmup}</div>` : ''}
@@ -205,7 +195,7 @@ export function renderExerciseDetail(el, detail) {
         <h3>PRs</h3><ul class="plain-list">${prs || '<li class="fineprint">No PRs yet.</li>'}</ul></div>
     </div>
     <h3>Recent sessions</h3>
-    <table class="set-table"><thead><tr><th>Date</th><th>Top set</th><th>Volume</th><th>Eff. sets</th><th>RPE</th><th>Est. 1RM</th><th></th></tr></thead><tbody>${sessions}</tbody></table>`;
+    <div class="table-scroll"><table class="set-table"><thead><tr><th>Date</th><th>Top set</th><th>Volume</th><th>Eff. sets</th><th>RPE</th><th>Est. 1RM</th><th></th></tr></thead><tbody>${sessions}</tbody></table></div>`;
 
   renderLineChart(el.querySelector('.ex-chart'), (detail.e1rmSeries ?? []).map((point) => ({ date: point.date, value: point.e1rmKg })), {
     yLabel: `Est. 1RM (${unitLabel()})`,

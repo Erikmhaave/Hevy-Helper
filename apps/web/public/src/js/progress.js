@@ -1,7 +1,7 @@
 import { $, api, deltaChip, emptyState, escapeHtml, fmtCompact, fmtNum, fmtVolume, fmtWeight, showToast, state, toDisplay, unitLabel } from './core.js';
 import { renderBarChart, renderLineChart, SVG } from './charts.js';
 
-export const ACWR_ZONES = {
+const ACWR_ZONES = {
   undertraining: { label: 'undertraining', className: 'zone-low' },
   optimal: { label: 'optimal', className: 'zone-ok' },
   'spike-risk': { label: 'spike risk', className: 'zone-high' },
@@ -21,7 +21,7 @@ export async function loadProgress() {
   }
 }
 
-export function renderLoad(load) {
+function renderLoad(load) {
   const zone = ACWR_ZONES[load.acwrZone] ?? ACWR_ZONES['no-data'];
   $('load-chips').innerHTML = [
     { label: 'ACWR (7 / 28 day)', value: load.acwr == null ? '—' : `${load.acwr}`, sub: `<span class="${zone.className}">${zone.label}</span>` },
@@ -44,7 +44,7 @@ export function renderLoad(load) {
     'ACWR compares the last 7 days with the 28-day average (Gabbett 2016); 0.8–1.3 is the low-risk band. Monotony and strain follow Foster (2001).';
 }
 
-export function renderDeload(deload, load) {
+function renderDeload(deload, load) {
   const badge = $('deload-badge');
   badge.textContent = deload.needed ? 'deload advised' : 'no deload needed';
   badge.className = `badge ${deload.needed ? 'quality-D' : 'quality-A'}`;
@@ -59,7 +59,7 @@ export function renderDeload(deload, load) {
     : `<p class="fineprint">Load ratios${load.acwr == null ? '' : ` (ACWR ${load.acwr})`} and stall counts are within range — keep pushing.</p>`;
 }
 
-export function renderDetraining(detraining, load) {
+function renderDetraining(detraining, load) {
   $('detraining-age').textContent = detraining.lastWorkout ? `last session ${detraining.lastWorkout}` : '';
   $('detraining').innerHTML = `
     <div class="measurements measure-grid">
@@ -83,7 +83,7 @@ export function renderDetraining(detraining, load) {
     }`;
 }
 
-export function renderExerciseProgress(list) {
+function renderExerciseProgress(list) {
   const el = $('exercise-progress');
   if (!list?.length) {
     el.innerHTML = emptyState('No exercise data yet — sync to load progress.');
@@ -122,6 +122,7 @@ export function renderExerciseProgress(list) {
     head.addEventListener('click', () => {
       const isHidden = body.classList.contains('hidden');
       body.classList.toggle('hidden', !isHidden);
+      card.classList.toggle('open', isHidden);
       if (isHidden && !body.dataset.loaded) {
         const exercise = list[Number(card.dataset.idx)];
         renderLineChart(
@@ -152,7 +153,7 @@ export function renderProgressCompare(compare) {
       ${deltaChip('Minutes', compare.deltas.minutes, (value) => fmtNum(value, 0))}
       ${deltaChip('Avg RPE', compare.deltas.avgRpe, (value) => fmtNum(value))}
     </div>
-    <table class="set-table"><thead><tr><th>Lift</th><th>Now</th><th>Before</th><th>Change</th></tr></thead><tbody>
+    <div class="table-scroll"><table class="set-table"><thead><tr><th>Lift</th><th>Now</th><th>Before</th><th>Change</th></tr></thead><tbody>
       ${(compare.liftShift ?? [])
         .slice(0, 8)
         .map(
@@ -160,5 +161,5 @@ export function renderProgressCompare(compare) {
             <td class="${lift.changeKg > 0 ? 'delta-up' : lift.changeKg < 0 ? 'delta-down' : ''}">${lift.changeKg > 0 ? '+' : ''}${fmtWeight(lift.changeKg)}</td></tr>`,
         )
         .join('')}
-    </tbody></table>`;
+    </tbody></table></div>`;
 }

@@ -1,12 +1,12 @@
-import { $, api, emptyOverview, fmtDateTime, setUnit, showLogin, showToast, state } from './core.js';
-import { applyBootstrap, fillGoalForm, loadHome, loadRecords, renderGoals, renderLiftGoalRows, renderStats, setSyncStatus } from './home.js';
+import { $, api, renderUnitButton, setUnit, showLogin, showToast, state } from './core.js';
+import { fillGoalForm, loadHome, loadRecords, renderGoals, renderLiftGoalRows, renderStats, setSyncStatus } from './home.js';
 import { loadExerciseBrowser, renderExerciseCards } from './exercises.js';
 import { loadWorkouts } from './history.js';
 import { loadToday } from './today.js';
 import { loadBalance } from './balance.js';
 import { loadMeasurements, renderFieldStats, renderMeasurementChart } from './measurements.js';
 import { loadProgress, renderProgressCompare } from './progress.js';
-import { loadAiPreview, newChat, renderChatHistory, sendChat, testKey } from './ai.js';
+import { loadAiPreview, newChat, sendChat, testKey } from './ai.js';
 
 const PAGES = ['home', 'today', 'history', 'exercises', 'balance', 'measurements', 'progress', 'records', 'ai'];
 
@@ -71,6 +71,8 @@ async function saveGoals(event) {
     const result = await api('/api/goals', { method: 'PUT', body: JSON.stringify(payload) });
     renderGoals(result);
     $('goals-status').textContent = 'Saved';
+    $('goals-form').classList.add('hidden');
+    $('goals-toggle').textContent = 'Edit';
     showToast('Goals saved — projections and the coach now use them.', 'success');
   } catch (err) {
     $('goals-status').textContent = `Failed: ${err.message}`;
@@ -111,6 +113,17 @@ function bindEvents() {
   $('unit-btn').addEventListener('click', () => setUnit(state.unit === 'kg' ? 'lb' : 'kg'));
   window.addEventListener('hh:unit-change', () => showPage(location.hash.replace('#', '') || 'home'));
 
+  const closeMenus = (event) => {
+    document.querySelectorAll('.menu[open]').forEach((menu) => {
+      if (event?.type === 'click' && menu.contains(event.target)) return;
+      menu.removeAttribute('open');
+    });
+  };
+  document.addEventListener('click', closeMenus);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeMenus();
+  });
+
   document.querySelectorAll('.nav-item').forEach((button) => button.addEventListener('click', () => showPage(button.dataset.page)));
   window.addEventListener('hashchange', () => showPage(location.hash.replace('#', '')));
 
@@ -118,7 +131,10 @@ function bindEvents() {
 
   $('goals-toggle').addEventListener('click', async () => {
     const form = $('goals-form');
-    form.classList.remove('hidden');
+    const willOpen = form.classList.contains('hidden');
+    form.classList.toggle('hidden', !willOpen);
+    $('goals-toggle').textContent = willOpen ? 'Close' : 'Edit';
+    if (!willOpen) return;
     if (!state.goals) {
       try {
         renderGoals(await api('/api/goals'));
@@ -224,7 +240,7 @@ async function init() {
     showToast(authError, 'error');
     history.replaceState(null, '', '/');
   }
-  $('unit-btn').textContent = state.unit;
+  renderUnitButton();
   $('mistral-key').value = localStorage.getItem('hh_mistral_key') || '';
   const modelSelect = $('mistral-model');
   const savedModel = localStorage.getItem('hh_mistral_model');
@@ -259,7 +275,7 @@ async function init() {
   }
   if (me.features) {
     $('key-in-session').checked = !!me.features.keyInSession;
-    if (me.features.units === 'lb' && !localStorage.getItem('hh_unit')) setUnit('lb');
+    if (me.features.units === 'lb' && !localStorage.getItem('hh_unit')) setUnit('lb', { silent: true });
     if (!me.features.writeEnabled) {
       const note = $('composition-note');
       if (note) note.title = 'Set HEVY_WRITE=1 to log measurements from here instead of the Hevy app.';
@@ -270,19 +286,7 @@ async function init() {
   $('login-view').classList.add('hidden');
 
   showPage(location.hash.replace('#', '') || 'home');
-  try {
-    const data = await api('/api/bootstrap?auto=1');
-    if (data.ready) applyBootstrap(data);
-    else {
-      renderStats(emptyOverview());
-      showToast(data.syncError ? `Sync failed: ${data.syncError}` : 'Press Sync to load your Hevy data', 'info');
-    }
-  } catch (err) {
-    renderStats(emptyOverview());
-    showToast(`Could not load dashboard: ${err.message}`, 'error');
-  }
   loadExerciseBrowser().catch(() => {});
-  loadAiPreview().catch(() => {});
 }
 
 initInteractiveBackground();

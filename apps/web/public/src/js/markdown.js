@@ -1,6 +1,6 @@
 import { escapeHtml } from './core.js';
 
-export function renderInline(text) {
+function renderInline(text) {
   let out = String(text ?? '').replace(/`([^`\n]+)`/g, (_, code) => `<code>${escapeHtml(code)}</code>`);
   out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
     const safe = /^https?:\/\//i.test(href) ? href : '#';

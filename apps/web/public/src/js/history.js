@@ -1,6 +1,6 @@
-import { $, api, emptyState, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtNum, fmtVolume, fmtWeight, state } from './core.js';
+import { $, api, emptyState, escapeHtml, fmtDateTime, fmtHours, fmtNum, fmtVolume, fmtWeight, state } from './core.js';
 
-export function rpeCell(rpe) {
+function rpeCell(rpe) {
   if (rpe == null || rpe === '') return '—';
   const value = Math.min(10, Math.max(6, Math.round(Number(rpe) || 6)));
   return `<div class="rpe-bar rpe-${value}" title="RPE ${value}"><div class="rpe-fill"></div><span class="rpe-num">${value}</span></div>`;
@@ -57,7 +57,7 @@ export async function loadWorkouts() {
   next.disabled = data.page >= data.pageCount;
 }
 
-export function renderWorkoutDetail(workout) {
+function renderWorkoutDetail(workout) {
   return (workout.exercises ?? [])
     .map((exercise) => {
       const sets = (exercise.sets ?? []).filter((set) => set.type !== 'warmup');
@@ -80,7 +80,7 @@ export function renderWorkoutDetail(workout) {
         </div>
         ${
           rows
-            ? `<table class="set-table"><thead><tr><th>#</th><th></th><th>Weight</th><th>Reps</th><th>RPE</th></tr></thead><tbody>${rows}</tbody></table>`
+            ? `<div class="table-scroll"><table class="set-table"><thead><tr><th>#</th><th></th><th>Weight</th><th>Reps</th><th>RPE</th></tr></thead><tbody>${rows}</tbody></table></div>`
             : '<p class="fineprint">No working sets.</p>'
         }
       </div>`;

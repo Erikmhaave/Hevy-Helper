@@ -1,10 +1,9 @@
 import { $, api, escapeHtml, fmtDateTime, showToast } from './core.js';
 import { renderMarkdown } from './markdown.js';
 
-export let chatHistory = [];
-let aiMeta = null;
+let chatHistory = [];
 
-export function setAiStatus(message) {
+function setAiStatus(message) {
   $('ai-status').textContent = message;
 }
 
@@ -48,7 +47,7 @@ function renderSources(bubble, calls, meta) {
   bubble.appendChild(footer);
 }
 
-export async function renderChatHistory() {
+async function renderChatHistory() {
   const log = $('chat-log');
   if (!log) return;
   try {
@@ -228,7 +227,6 @@ export async function sendChat() {
     const used = calls.length ? ` · ${calls.length} tool call${calls.length === 1 ? '' : 's'}` : ' · no tool calls';
     const budget = meta?.budget ? ` · ${meta.budget.used}/${meta.budget.limit} this hour` : '';
     setAiStatus(`Done · ${model}${used}${budget}`);
-    aiMeta = meta;
   } catch (err) {
     bubbleBody.textContent = `Error: ${err.message}`;
     bubble.classList.add('error');
@@ -239,8 +237,4 @@ export async function sendChat() {
     input.disabled = false;
     input.focus();
   }
-}
-
-export function currentMeta() {
-  return aiMeta;
 }

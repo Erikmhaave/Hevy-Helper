@@ -228,6 +228,16 @@ test('end-to-end: server plus every dashboard page renders with real payloads', 
   assert.ok(registry.get('records-table').innerHTML.includes('records-row'), 'records table renders');
   assert.ok(registry.get('records-timeline').innerHTML.includes('timeline-item'), 'PR timeline renders');
 
+  const weekdayStrip = registry.get('weekday-strip').innerHTML;
+  assert.equal([...weekdayStrip.matchAll(/class="weekday-cell"/g)].length, 7, 'weekday strip shows all seven days');
+  const balanceTable = registry.get('balance-table').innerHTML;
+  assert.ok(balanceTable.includes('balance-head'), 'balance table has a column header row');
+  assert.ok(balanceTable.includes('data-pct='), 'balance bars expose their width as data-pct');
+  assert.ok(!/style="/.test(balanceTable), 'balance table renders no inline styles');
+  assert.ok(registry.get('records-table').innerHTML.includes('records-head'), 'records table has a header row');
+  assert.ok(registry.get('workout-list').innerHTML.includes('table-scroll'), 'session tables scroll horizontally');
+  assert.ok(registry.get('exercise-progress').innerHTML.includes('progress-card-head'), 'progress cards use the styled header');
+
   const listPayload = await (await fetch(`${BASE}/api/exercises`)).json();
   const firstKey = listPayload.exercises[0].key;
   const detailPayload = await (await fetch(`${BASE}/api/exercises/detail?key=${encodeURIComponent(firstKey)}`)).json();

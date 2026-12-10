@@ -54,6 +54,23 @@ test('every named import resolves to an export in the target module', () => {
   assert.deepEqual(problems, []);
 });
 
+test('no module imports a name it never uses', () => {
+  const problems = [];
+  for (const [file, source] of modules) {
+    const body = source.replace(/^import[^;]+;\s*$/gm, '');
+    for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*'([^']+)'/g)) {
+      for (const part of match[1].split(',')) {
+        const name = part.trim().split(/\s+as\s+/).pop().trim();
+        if (!name) continue;
+        if (!new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`).test(body)) {
+          problems.push(`${file}: ${name} imported from ${match[2]} but unused`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
 test('every element id used by the frontend exists in index.html', () => {
   const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((match) => match[1]));
   const missing = [];

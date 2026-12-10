@@ -1,6 +1,6 @@
 export const $ = (id) => document.getElementById(id);
 
-export const KG_PER_LB = 0.45359237;
+const KG_PER_LB = 0.45359237;
 
 export const state = {
   page: 1,
@@ -30,12 +30,6 @@ export function toDisplay(kg) {
   const value = Number(kg);
   if (!Number.isFinite(value)) return 0;
   return state.unit === 'lb' ? value / KG_PER_LB : value;
-}
-
-export function toKg(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return 0;
-  return state.unit === 'lb' ? number * KG_PER_LB : number;
 }
 
 export function fmtNum(value, digits = 1) {
@@ -122,6 +116,21 @@ export function showLogin() {
   $('login-view').classList.remove('hidden');
 }
 
+export function formatRecord(record) {
+  switch (record?.kind) {
+    case 'weight':
+      return `heaviest set · ${fmtWeight(record.value)}`;
+    case 'reps':
+      return `most reps · ${record.value} @ ${fmtWeight(record.weightKg)}`;
+    case 'e1rm':
+      return `est. 1RM · ${fmtWeight(record.value)}`;
+    case 'sessionVolume':
+      return `session volume · ${fmtVolume(record.value)}`;
+    default:
+      return `${record?.kind ?? 'record'} · ${record?.value ?? '—'}`;
+  }
+}
+
 export function deltaChip(label, delta, formatter = (value) => fmtCompact(value)) {
   if (!delta) return `<div class="measure-chip"><div class="m-label">${escapeHtml(label)}</div><div class="m-value">—</div></div>`;
   const direction = delta.direction === 'up' ? '▲' : delta.direction === 'down' ? '▼' : '·';
@@ -130,12 +139,20 @@ export function deltaChip(label, delta, formatter = (value) => fmtCompact(value)
   return `<div class="measure-chip"><div class="m-label">${escapeHtml(label)}</div><div class="m-value ${cls}">${direction} ${formatter(delta.absolute)}${pct}</div></div>`;
 }
 
-export function setUnit(unit) {
+export function renderUnitButton() {
+  const button = $('unit-btn');
+  if (!button) return;
+  const next = state.unit === 'kg' ? 'lb' : 'kg';
+  button.textContent = state.unit;
+  button.setAttribute('aria-label', `Weight and volume shown in ${state.unit}. Switch to ${next}.`);
+  button.title = `Showing ${state.unit} — click to switch`;
+}
+
+export function setUnit(unit, { silent = false } = {}) {
   state.unit = unit === 'lb' ? 'lb' : 'kg';
   localStorage.setItem('hh_unit', state.unit);
-  const button = $('unit-btn');
-  if (button) button.textContent = state.unit;
-  window.dispatchEvent(new CustomEvent('hh:unit-change'));
+  renderUnitButton();
+  if (!silent) window.dispatchEvent(new CustomEvent('hh:unit-change'));
 }
 
 export function emptyOverview() {

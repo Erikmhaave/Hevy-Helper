@@ -28,10 +28,10 @@
     <header class="topbar">
       <div class="brand">🏋️ <span class="brand-text">Hevy Helper</span></div>
       <div class="topbar-right">
-        <div class="sync-status" id="sync-status"></div>
-        <button class="btn btn-icon" id="unit-btn" title="Toggle weight units">kg</button>
+        <div class="sync-status" id="sync-status" aria-live="polite"></div>
+        <button class="btn btn-icon" id="unit-btn" title="Showing kg — click to switch" aria-label="Weight and volume shown in kg. Switch to lb.">kg</button>
         <details class="menu">
-          <summary class="btn btn-icon" title="Export and reports">⇩</summary>
+          <summary class="btn btn-icon" title="Export and reports" aria-label="Export and reports">⇩</summary>
           <div class="menu-body">
             <a class="menu-item" href="/api/export.csv">Sets as CSV</a>
             <a class="menu-item" href="/api/export.json">Everything as JSON</a>
@@ -86,6 +86,8 @@
             <section class="card">
               <h2>Weekly consistency</h2>
               <div id="weeks-chart" class="chart"><div class="skeleton sk-180"></div></div>
+              <p class="fineprint chart-caption">Training rhythm by weekday</p>
+              <div id="weekday-strip" class="weekday-strip"></div>
             </section>
           </section>
 
@@ -102,7 +104,7 @@
                 <h2>Goals</h2>
                 <button class="btn btn-ghost btn-small" id="goals-toggle">Edit</button>
               </div>
-              <div id="goals-card"><div class="skeleton sk-120"></div></div>
+              <div id="goals-card" class="measurements measure-grid"><div class="skeleton sk-120"></div></div>
               <form id="goals-form" class="goals-form hidden">
                 <div class="form-grid">
                   <label>Height (cm)<input class="input" type="number" id="goal-height" min="100" max="250" step="1" /></label>

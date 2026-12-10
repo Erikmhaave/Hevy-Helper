@@ -1,14 +1,7 @@
-import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, showToast, state } from './core.js';
-import { volumeChart, weekdayChart, renderBarChart, SVG } from './charts.js';
+import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, showToast, state } from './core.js';
+import { volumeChart, weekdayStrip, renderBarChart, SVG } from './charts.js';
 
-let homeData = null;
-
-export function emptyOverviewData() {
-  return emptyOverview();
-}
-
-export function applyBootstrap(data) {
-  homeData = data;
+function applyBootstrap(data) {
   if (data.me) {
     $('username').textContent = data.me.username || 'Hevy user';
     if (data.me.profilePic && /^https:\/\//.test(data.me.profilePic)) {
@@ -24,8 +17,14 @@ export function applyBootstrap(data) {
   renderBarChart(
     $('weeks-chart'),
     (data.overview.last12Weeks ?? []).map((week) => ({ label: week.weekStart.slice(5), value: week.sessions })),
-    { format: (value) => `${Math.round(value)} sess`, color: SVG.green },
+    {
+      format: (value) => `${Math.round(value)} sessions`,
+      axisFormat: (value) => String(Math.round(value)),
+      color: SVG.green,
+      label: 'Sessions per week',
+    },
   );
+  weekdayStrip($('weekday-strip'), data.overview.weekdays);
   renderQuality(data.quality);
   renderGoals(data.goals);
   if (data.split) state.split = data.split;
@@ -94,7 +93,7 @@ export function renderStats(overview) {
     .join('');
 }
 
-export function renderCompare(compare) {
+function renderCompare(compare) {
   if (!compare) return;
   $('compare-window').textContent = `${compare.current.startDay} → ${compare.current.endDay} vs ${compare.previous.startDay} → ${compare.previous.endDay}`;
   $('compare-deltas').innerHTML = [
@@ -130,7 +129,7 @@ export function renderCompare(compare) {
   ].join('');
 }
 
-export function renderQuality(quality) {
+function renderQuality(quality) {
   if (!quality) return;
   const badge = $('quality-badge');
   if (badge) {
@@ -218,7 +217,7 @@ export function renderLiftGoalRows(rows) {
   );
 }
 
-export async function loadRecent() {
+async function loadRecent() {
   const el = $('recent-workouts');
   if (!el) return;
   try {
@@ -241,21 +240,6 @@ export async function loadRecent() {
   }
 }
 
-export function prLabel(record) {
-  switch (record.kind) {
-    case 'weight':
-      return `heaviest set · ${fmtWeight(record.value)}`;
-    case 'reps':
-      return `most reps · ${record.value} @ ${fmtWeight(record.weightKg)}`;
-    case 'e1rm':
-      return `est. 1RM · ${fmtWeight(record.value)}`;
-    case 'sessionVolume':
-      return `session volume · ${fmtVolume(record.value)}`;
-    default:
-      return `${record.kind} · ${record.value}`;
-  }
-}
-
 export async function loadRecords() {
   const home = $('records-list');
   try {
@@ -266,14 +250,22 @@ export async function loadRecords() {
         ? items
             .map(
               (record) => `<div class="recent-item"><div class="recent-main"><span class="recent-title">${escapeHtml(record.exercise)}</span>
-                <span class="recent-meta">${prLabel(record)}</span></div><span class="recent-date">${fmtDate(record.date)}</span></div>`,
+                <span class="recent-meta">${formatRecord(record)}</span></div><span class="recent-date">${fmtDate(record.date)}</span></div>`,
             )
             .join('')
         : '<p class="empty">No PRs in this window.</p>';
     }
     const table = $('records-table');
     if (table) {
-      table.innerHTML = (data.allTime ?? [])
+      const head = `<div class="balance-row records-row records-head" aria-hidden="true">
+        <span class="balance-muscle">Exercise</span>
+        <span class="balance-value">Best</span>
+        <span class="balance-value">Reps</span>
+        <span class="balance-value">e1RM</span>
+        <span class="balance-value">Volume</span>
+        <span class="balance-since">Sessions</span>
+      </div>`;
+      table.innerHTML = head + (data.allTime ?? [])
         .map(
           (record) => `<div class="balance-row records-row">
             <span class="balance-muscle">${escapeHtml(record.exercise)} <span class="fineprint">${escapeHtml((record.muscles?.primary ?? '').replace(/_/g, ' '))}</span></span>
@@ -294,7 +286,7 @@ export async function loadRecords() {
               (record) => `<div class="timeline-item">
                 <span class="timeline-date">${record.date}</span>
                 <span class="timeline-title">${escapeHtml(record.exercise)}</span>
-                <span class="timeline-detail">${prLabel(record)}</span>
+                <span class="timeline-detail">${formatRecord(record)}</span>
               </div>`,
             )
             .join('')
@@ -303,8 +295,4 @@ export async function loadRecords() {
   } catch {
     if (home) home.innerHTML = '<p class="empty">Sync your data to see PRs.</p>';
   }
-}
-
-export function currentHomeData() {
-  return homeData;
 }
