@@ -1,0 +1,310 @@
+import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, showToast, state } from './core.js';
+import { volumeChart, weekdayChart, renderBarChart, SVG } from './charts.js';
+
+let homeData = null;
+
+export function emptyOverviewData() {
+  return emptyOverview();
+}
+
+export function applyBootstrap(data) {
+  homeData = data;
+  if (data.me) {
+    $('username').textContent = data.me.username || 'Hevy user';
+    if (data.me.profilePic && /^https:\/\//.test(data.me.profilePic)) {
+      $('avatar').src = data.me.profilePic;
+      $('avatar').classList.remove('hidden');
+      $('avatar-fallback').classList.add('hidden');
+    }
+  }
+  setSyncStatus(data.syncStatus, data.syncError);
+  renderStats(data.overview);
+  renderCompare(data.compare);
+  volumeChart($('volume-chart'), data.overview.monthly);
+  renderBarChart(
+    $('weeks-chart'),
+    (data.overview.last12Weeks ?? []).map((week) => ({ label: week.weekStart.slice(5), value: week.sessions })),
+    { format: (value) => `${Math.round(value)} sess`, color: SVG.green },
+  );
+  renderQuality(data.quality);
+  renderGoals(data.goals);
+  if (data.split) state.split = data.split;
+  loadRecent();
+  loadRecords();
+}
+
+export async function loadHome() {
+  try {
+    const data = await api('/api/bootstrap');
+    if (!data.ready) {
+      renderStats(emptyOverview());
+      showToast(data.syncError ? `Sync failed: ${data.syncError}` : 'Press Sync to load your Hevy data', 'info');
+      return;
+    }
+    applyBootstrap(data);
+  } catch (err) {
+    showToast(`Could not load dashboard: ${err.message}`, 'error');
+  }
+}
+
+export function setSyncStatus(syncStatus, syncError) {
+  const el = $('sync-status');
+  if (!el) return;
+  if (syncError) {
+    el.textContent = `Sync issue: ${syncError}`;
+    el.className = 'sync-status warn';
+    return;
+  }
+  if (!syncStatus?.syncedAt) {
+    el.textContent = 'Not synced yet';
+    el.className = 'sync-status';
+    return;
+  }
+  const stale = syncStatus.staleHours != null && syncStatus.staleHours > 24;
+  let text = `Synced ${fmtDateTime(syncStatus.syncedAt)} · ${syncStatus.workouts} workouts`;
+  if (syncStatus.scopeWarnings?.length) {
+    text += ` · ${syncStatus.scopeWarnings.length} scope warning${syncStatus.scopeWarnings.length === 1 ? '' : 's'}`;
+  }
+  el.textContent = text;
+  el.className = `sync-status${stale ? ' warn' : ''}`;
+}
+
+export function renderStats(overview) {
+  const since = overview.firstWorkout ? `since ${fmtDate(overview.firstWorkout)}` : '';
+  const stats = [
+    { label: 'Workouts', value: fmtInt(overview.totalWorkouts), sub: since },
+    { label: 'Total volume', value: fmtVolume(overview.totalVolumeKg), sub: `${fmtInt(overview.totalSets)} sets · ${fmtNum(overview.effectiveSets)} effective` },
+    { label: 'This month', value: overview.workoutsThisMonth, sub: `${fmtVolume(overview.volumeThisMonthKg)} volume` },
+    {
+      label: 'Week streak',
+      value: `${overview.currentWeekStreak} wk`,
+      sub: `longest ${overview.longestWeekStreak} wk · ${overview.consistencyPct}% consistency`,
+    },
+    { label: 'Total time', value: fmtHours(overview.totalMinutes), sub: `avg ${fmtHours(overview.avgDurationMin)} / session` },
+    { label: 'Frequency (6 mo)', value: `${overview.workoutsPerWeek}/wk`, sub: `${overview.cardioMinutes ?? 0} cardio minutes` },
+    { label: 'Avg RPE', value: overview.avgRpe ?? '—', sub: `${fmtInt(overview.warmupSets)} warm-up sets excluded` },
+    {
+      label: 'Body weight',
+      value: overview.bodyweight ? fmtWeight(overview.bodyweight.latestKg) : '—',
+      sub: overview.bodyweight ? `${overview.bodyweight.samples} entries · ${fmtDate(overview.bodyweight.latestDate)}` : 'log weight in Hevy',
+    },
+  ];
+  $('stat-grid').innerHTML = stats
+    .map((stat) => `<div class="stat"><div class="label">${stat.label}</div><div class="value">${stat.value}</div><div class="sub">${stat.sub}</div></div>`)
+    .join('');
+}
+
+export function renderCompare(compare) {
+  if (!compare) return;
+  $('compare-window').textContent = `${compare.current.startDay} → ${compare.current.endDay} vs ${compare.previous.startDay} → ${compare.previous.endDay}`;
+  $('compare-deltas').innerHTML = [
+    deltaChip('Sessions', compare.deltas.sessions, (value) => `${value}`),
+    deltaChip('Volume', compare.deltas.volumeKg, (value) => fmtVolume(value)),
+    deltaChip('Effective sets', compare.deltas.effectiveSets, (value) => fmtNum(value)),
+    deltaChip('Minutes', compare.deltas.minutes, (value) => fmtNum(value, 0)),
+    deltaChip('Avg RPE', compare.deltas.avgRpe, (value) => fmtNum(value)),
+  ].join('');
+
+  const lifts = (compare.liftShift ?? []).slice(0, 4);
+  const muscles = (compare.muscleShift ?? []).slice(0, 3);
+  $('compare-detail').innerHTML = [
+    lifts.length
+      ? `<div class="compare-block"><h3>Lift shift</h3><ul class="plain-list">${lifts
+          .map(
+            (lift) =>
+              `<li><span>${escapeHtml(lift.title)}</span><span class="${lift.changeKg > 0 ? 'delta-up' : lift.changeKg < 0 ? 'delta-down' : ''}">${lift.changeKg > 0 ? '+' : ''}${fmtWeight(lift.changeKg, 2)} → ${fmtWeight(lift.currentE1rmKg)}</span></li>`,
+          )
+          .join('')}</ul></div>`
+      : '',
+    muscles.length
+      ? `<div class="compare-block"><h3>Muscle shift</h3><ul class="plain-list">${muscles
+          .map(
+            (muscle) =>
+              `<li><span>${escapeHtml(muscle.muscle.replace(/_/g, ' '))}</span><span class="${muscle.change > 0 ? 'delta-up' : muscle.change < 0 ? 'delta-down' : ''}">${muscle.change > 0 ? '+' : ''}${fmtNum(muscle.change)} sets/wk</span></li>`,
+          )
+          .join('')}</ul></div>`
+      : '',
+    compare.weightTrend
+      ? `<div class="compare-block"><h3>Body weight</h3><p class="fineprint">${compare.weightTrend.kgPerWeek > 0 ? '+' : ''}${fmtWeight(compare.weightTrend.kgPerWeek, 2)}/week over ${compare.weightTrend.samples} entries</p></div>`
+      : '',
+  ].join('');
+}
+
+export function renderQuality(quality) {
+  if (!quality) return;
+  const badge = $('quality-badge');
+  if (badge) {
+    badge.textContent = quality.grade ? `${quality.grade} · ${quality.score}/100` : `${quality.score}/100`;
+    badge.className = `badge quality-${quality.grade ?? 'C'}`;
+  }
+  const card = $('quality-card');
+  if (!card) return;
+  if (quality.issues?.length) {
+    card.innerHTML = `<ul class="rationale">${quality.issues
+      .slice(0, 4)
+      .map(
+        (issue) =>
+          `<li><span class="issue-${issue.code}">${escapeHtml(issue.label ?? issue.id)}:</span> ${escapeHtml(issue.detail ?? '')} <span class="fineprint">${escapeHtml(issue.fix ?? '')}</span></li>`,
+      )
+      .join('')}</ul>`;
+  } else {
+    card.innerHTML = '<p class="fineprint">All checks pass — your data is complete enough for every analysis on this page.</p>';
+  }
+}
+
+export function renderGoals(goals) {
+  state.goals = goals;
+  const card = $('goals-card');
+  if (!card) return;
+  if (!goals || !goals.hasGoals) {
+    card.innerHTML =
+      '<p class="fineprint">No goals set. Add a body-weight target or a lift target and every projection here (and the AI coach) will be framed against it.</p>';
+    return;
+  }
+  const chips = [];
+  if (goals.bodyweight) {
+    chips.push(
+      `<div class="measure-chip"><div class="m-label">Body weight → ${fmtWeight(goals.bodyweight.targetKg)}</div><div class="m-value">${fmtWeight(goals.bodyweight.currentKg)} <span class="status-${goals.bodyweight.status}">${goals.bodyweight.status}</span></div></div>`,
+    );
+  }
+  if (goals.bodyFat) {
+    chips.push(
+      `<div class="measure-chip"><div class="m-label">Body fat → ${goals.bodyFat.targetPercent}%</div><div class="m-value">${goals.bodyFat.currentPercent}% <span class="status-${goals.bodyFat.status}">${goals.bodyFat.status}</span></div></div>`,
+    );
+  }
+  for (const lift of (goals.lifts ?? []).slice(0, 4)) {
+    chips.push(
+      `<div class="measure-chip"><div class="m-label">${escapeHtml(lift.exercise)} → ${fmtWeight(lift.targetKg)}</div><div class="m-value">${lift.currentE1rmKg == null ? '—' : fmtWeight(lift.currentE1rmKg)} <span class="status-${lift.status}">${escapeHtml(String(lift.status).replace('_', ' '))}</span></div></div>`,
+    );
+  }
+  chips.push(
+    `<div class="measure-chip"><div class="m-label">Sessions / week</div><div class="m-value">${goals.weeklyTarget.current} / ${goals.weeklyTarget.target}</div></div>`,
+  );
+  card.innerHTML = chips.join('');
+}
+
+export function fillGoalForm(goals) {
+  if (!goals) return;
+  const values = goals.goals ?? {};
+  $('goal-height').value = values.heightCm ?? '';
+  $('goal-bodyweight').value = values.bodyweightGoalKg ?? '';
+  $('goal-bodyfat').value = values.bodyFatGoalPct ?? '';
+  $('goal-date').value = values.targetDate ?? '';
+  $('goal-sessions').value = values.weeklySessionTarget ?? 3;
+  $('goal-deload').value = values.deloadEveryWeeks ?? 6;
+  renderLiftGoalRows(values.liftGoals ?? []);
+}
+
+export function renderLiftGoalRows(rows) {
+  const container = $('lift-goals');
+  if (!container) return;
+  container.innerHTML = rows
+    .map(
+      (row, index) => `<div class="lift-goal-row" data-index="${index}">
+        <span>${escapeHtml(row.exercise)}</span>
+        <span>${fmtWeight(row.targetKg)}${row.targetDate ? ` by ${escapeHtml(row.targetDate)}` : ''}</span>
+        <button class="btn btn-ghost btn-small" type="button" data-remove="${index}">Remove</button>
+      </div>`,
+    )
+    .join('');
+  container.querySelectorAll('[data-remove]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const index = Number(button.dataset.remove);
+      const next = [...(state.goals?.goals?.liftGoals ?? [])];
+      next.splice(index, 1);
+      if (state.goals?.goals) state.goals.goals.liftGoals = next;
+      renderLiftGoalRows(next);
+    }),
+  );
+}
+
+export async function loadRecent() {
+  const el = $('recent-workouts');
+  if (!el) return;
+  try {
+    const data = await api('/api/workouts?page=1&pageSize=5');
+    if (!data.workouts.length) {
+      el.innerHTML = '<p class="empty">No workouts yet.</p>';
+      return;
+    }
+    el.innerHTML = data.workouts
+      .map(
+        (workout) => `<div class="recent-item">
+          <div class="recent-main"><span class="recent-title">${escapeHtml(workout.title || 'Workout')}</span>
+          <span class="recent-meta">${workout.stats.sets} sets · ${fmtVolume(workout.stats.volumeKg)}${workout.stats.avgRpe ? ` · RPE ${workout.stats.avgRpe}` : ''}</span></div>
+          <span class="recent-date">${fmtDate(workout.start_time)}</span>
+        </div>`,
+      )
+      .join('');
+  } catch {
+    el.innerHTML = '<p class="empty">Sync your data to see recent workouts.</p>';
+  }
+}
+
+export function prLabel(record) {
+  switch (record.kind) {
+    case 'weight':
+      return `heaviest set · ${fmtWeight(record.value)}`;
+    case 'reps':
+      return `most reps · ${record.value} @ ${fmtWeight(record.weightKg)}`;
+    case 'e1rm':
+      return `est. 1RM · ${fmtWeight(record.value)}`;
+    case 'sessionVolume':
+      return `session volume · ${fmtVolume(record.value)}`;
+    default:
+      return `${record.kind} · ${record.value}`;
+  }
+}
+
+export async function loadRecords() {
+  const home = $('records-list');
+  try {
+    const data = await api(`/api/records?days=${state.recordsDays}`);
+    if (home) {
+      const items = (data.recent ?? []).slice(0, 6);
+      home.innerHTML = items.length
+        ? items
+            .map(
+              (record) => `<div class="recent-item"><div class="recent-main"><span class="recent-title">${escapeHtml(record.exercise)}</span>
+                <span class="recent-meta">${prLabel(record)}</span></div><span class="recent-date">${fmtDate(record.date)}</span></div>`,
+            )
+            .join('')
+        : '<p class="empty">No PRs in this window.</p>';
+    }
+    const table = $('records-table');
+    if (table) {
+      table.innerHTML = (data.allTime ?? [])
+        .map(
+          (record) => `<div class="balance-row records-row">
+            <span class="balance-muscle">${escapeHtml(record.exercise)} <span class="fineprint">${escapeHtml((record.muscles?.primary ?? '').replace(/_/g, ' '))}</span></span>
+            <span class="balance-value">${fmtWeight(record.bestWeightKg)}</span>
+            <span class="balance-value">${record.bestReps || '—'} reps</span>
+            <span class="balance-value">${fmtWeight(record.bestE1rmKg)}</span>
+            <span class="balance-value">${fmtVolume(record.bestVolumeKg)}</span>
+            <span class="balance-since">${record.sessions}× · ${fmtDate(record.lastDone)}</span>
+          </div>`,
+        )
+        .join('');
+    }
+    const timeline = $('records-timeline');
+    if (timeline) {
+      timeline.innerHTML = (data.recent ?? []).length
+        ? data.recent
+            .map(
+              (record) => `<div class="timeline-item">
+                <span class="timeline-date">${record.date}</span>
+                <span class="timeline-title">${escapeHtml(record.exercise)}</span>
+                <span class="timeline-detail">${prLabel(record)}</span>
+              </div>`,
+            )
+            .join('')
+        : `<p class="empty">No PRs in this window.</p>`;
+    }
+  } catch {
+    if (home) home.innerHTML = '<p class="empty">Sync your data to see PRs.</p>';
+  }
+}
+
+export function currentHomeData() {
+  return homeData;
+}

@@ -1,0 +1,254 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
+const PORT = 4300 + Math.floor(Math.random() * 300);
+const BASE = `http://127.0.0.1:${PORT}`;
+const SECRET = 'e2e-secret';
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hevy-e2e-'));
+
+class StubElement {
+  constructor(id = '') {
+    this.id = id;
+    this.innerHTML = '';
+    this.textContent = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.dataset = {};
+    this.children = [];
+    this.classes = new Set();
+    this.style = { setProperty: () => {} };
+    this.classList = {
+      add: (...names) => names.forEach((name) => this.classes.add(name)),
+      remove: (...names) => names.forEach((name) => this.classes.delete(name)),
+      toggle: (name, force) => {
+        const shouldAdd = force === undefined ? !this.classes.has(name) : force;
+        if (shouldAdd) this.classes.add(name);
+        else this.classes.delete(name);
+        return shouldAdd;
+      },
+      contains: (name) => this.classes.has(name),
+    };
+  }
+  addEventListener() {}
+  removeEventListener() {}
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  }
+  remove() {}
+  querySelector() {
+    return new StubElement();
+  }
+  querySelectorAll() {
+    return [];
+  }
+  setAttribute() {}
+  removeAttribute() {}
+  focus() {}
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 100, height: 100 };
+  }
+}
+
+function installDom() {
+  const registry = new Map();
+  const get = (id) => {
+    if (!registry.has(id)) registry.set(id, new StubElement(id));
+    return registry.get(id);
+  };
+  globalThis.document = {
+    getElementById: get,
+    createElement: () => new StubElement(),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    addEventListener: () => {},
+  };
+  globalThis.window = {
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    dispatchEvent: () => {},
+    innerWidth: 1200,
+    innerHeight: 800,
+  };
+  globalThis.CustomEvent = class {
+    constructor(type, detail) {
+      this.type = type;
+      this.detail = detail;
+    }
+  };
+  globalThis.location = { hash: '#home', search: '' };
+  globalThis.history = { pushState: () => {}, replaceState: () => {} };
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
+  return registry;
+}
+
+function seedData() {
+  fs.mkdirSync(dataDir, { recursive: true });
+}
+
+async function writeStores() {
+  process.env.DATA_DIR = dataDir;
+  const { SecureFileStore, JsonCache } = await import('../lib/store.js');
+  const fixtures = await import('./fixtures.js');
+  const sessions = new SecureFileStore('sessions.enc', SECRET);
+  sessions.set('sid-e2e', {
+    tokens: {
+      access_token: 'a',
+      refresh_token: 'r',
+      expires_at: Date.now() + 3_600_000,
+      user_id: 'e2e-user',
+      username: 'e2e',
+      profile_pic: null,
+      weight_unit: 'kg',
+    },
+    createdAt: Date.now(),
+  });
+  const cache = new JsonCache('cache.json', SECRET);
+  cache.set('user:e2e-user', {
+    workouts: fixtures.buildPplBlock({ weeks: 8 }),
+    measurements: fixtures.recentMeasurements(9),
+    templates: fixtures.TEMPLATES,
+    templatesSyncedAt: new Date().toISOString(),
+    routines: [
+      {
+        id: 'r1',
+        title: 'Push',
+        exercises: [
+          { title: 'Bench Press (Barbell)', exercise_template_id: 'BENCH', sets: [{ type: 'normal', weight_kg: 80, reps: 8 }] },
+          { title: 'Triceps Pushdown', sets: [{ type: 'normal', weight_kg: 30, reps: 12 }] },
+        ],
+      },
+    ],
+    routinesSyncedAt: new Date().toISOString(),
+    profile: { weight_unit: 'kg' },
+    syncedAt: new Date().toISOString(),
+    syncMode: 'full',
+    remoteCount: 24,
+    scopeWarnings: [],
+  });
+}
+
+async function startServer() {
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: webRoot,
+    env: {
+      ...process.env,
+      SESSION_SECRET: SECRET,
+      DATA_DIR: dataDir,
+      PORT: String(PORT),
+      HOST: '127.0.0.1',
+      HEVY_CLIENT_ID: 'x',
+      HEVY_CLIENT_SECRET: 'y',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const logs = [];
+  child.stdout.on('data', (chunk) => logs.push(String(chunk)));
+  child.stderr.on('data', (chunk) => logs.push(String(chunk)));
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      const res = await fetch(`${BASE}/healthz`);
+      if (res.ok) return { child, logs };
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  child.kill();
+  throw new Error(`server did not start: ${logs.join('')}`);
+}
+
+function installFetch() {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const absolute = url.startsWith('http') ? url : `${BASE}${url}`;
+    const headers = { ...(init.headers || {}), Cookie: 'hh_sid=sid-e2e' };
+    return realFetch(absolute, { ...init, headers });
+  };
+  return realFetch;
+}
+
+test('end-to-end: server plus every dashboard page renders with real payloads', { timeout: 120_000 }, async (t) => {
+  seedData();
+  await writeStores();
+  const { child, logs } = await startServer();
+  const realFetch = installFetch();
+  const registry = installDom();
+  t.after(() => {
+    child.kill();
+    globalThis.fetch = realFetch;
+  });
+
+  await import(pathToFileURL(path.join(webRoot, 'public', 'src', 'js', 'main.js')).href);
+  const main = await import(pathToFileURL(path.join(webRoot, 'public', 'src', 'js', 'main.js')).href);
+
+  const waitFor = async (predicate, label) => {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail(`timed out waiting for ${label}`);
+  };
+
+  await waitFor(() => registry.get('stat-grid')?.innerHTML.includes('Workouts'), 'dashboard stats');
+
+  assert.ok(registry.get('stat-grid').innerHTML.includes('Week streak'));
+  assert.ok(registry.get('compare-deltas').innerHTML.includes('Sessions'));
+  assert.ok(registry.get('volume-chart').innerHTML.includes('<svg'));
+  assert.ok(registry.get('quality-badge').textContent.includes('/100'));
+  assert.ok(registry.get('goals-card').innerHTML.length > 0);
+
+  for (const page of ['today', 'history', 'exercises', 'balance', 'measurements', 'progress', 'records']) {
+    main.showPage(page);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  }
+
+  assert.ok(registry.get('today-focus').innerHTML.includes('sets/wk'), 'today page renders focus muscles');
+  assert.ok(registry.get('today-exercises').innerHTML.includes('ex-card'), 'today page suggests exercises');
+  assert.ok(registry.get('workout-list').innerHTML.includes('workout-head'), 'history renders workouts');
+  assert.ok(registry.get('exercise-browser').innerHTML.includes('ex-card'), 'exercise browser renders cards');
+  assert.ok(registry.get('balance-table').innerHTML.includes('balance-row'), 'balance renders muscle rows');
+  assert.ok(registry.get('composition').innerHTML.includes('Latest weight'), 'measurements render composition');
+  assert.ok(registry.get('weight-chart').innerHTML.includes('<svg'), 'measurement chart renders');
+  assert.ok(registry.get('load-chips').innerHTML.includes('ACWR'), 'load chips render');
+  assert.ok(registry.get('exercise-progress').innerHTML.includes('progress-card'), 'progress cards render');
+  assert.ok(registry.get('records-table').innerHTML.includes('records-row'), 'records table renders');
+  assert.ok(registry.get('records-timeline').innerHTML.includes('timeline-item'), 'PR timeline renders');
+
+  const goalsPut = await fetch(`${BASE}/api/goals`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bodyweightGoalKg: 77, liftGoals: [{ exercise: 'Bench Press', targetKg: 120 }] }),
+  });
+  assert.equal(goalsPut.status, 200);
+  const goals = await goalsPut.json();
+  assert.equal(goals.hasGoals, true);
+  assert.equal(goals.lifts[0].matched, true);
+
+  const report = await fetch(`${BASE}/api/report.html`);
+  assert.equal(report.status, 200);
+  const html = await report.text();
+  assert.ok(html.includes('Hevy Helper training report'));
+  assert.ok(html.includes('Weekly sets per muscle'));
+
+  const csv = await (await fetch(`${BASE}/api/export.csv`)).text();
+  assert.ok(csv.split('\n').length > 10);
+
+  const chat = await (await fetch(`${BASE}/api/chat`)).json();
+  assert.deepEqual(chat.messages, []);
+
+  assert.equal(child.exitCode, null, `server exited unexpectedly: ${logs.join('')}`);
+});

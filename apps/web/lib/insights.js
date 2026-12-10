@@ -1,0 +1,242 @@
+import { dayKey, daysBetween, percentage, round1, todayKey } from './util.js';
+
+const WEIGHTS = {
+  rpe: 3,
+  freshness: 2,
+  bodyweight: 2,
+  duration: 1,
+  templates: 2,
+  duplicates: 2,
+  units: 1,
+  names: 1,
+};
+
+const CODE_SCORE = { good: 1, warn: 0.6, bad: 0.2, unknown: 0.7 };
+
+function check(id, label, code, detail, fix, value = null, target = null) {
+  return { id, label, code, detail, fix, value, target };
+}
+
+export function workoutDuplicates(ctx) {
+  const byDay = new Map();
+  for (const workout of ctx.workouts) {
+    const day = dayKey(workout.start_time);
+    if (!day) continue;
+    const list = byDay.get(day) ?? [];
+    list.push(workout);
+    byDay.set(day, list);
+  }
+  const duplicates = [];
+  for (const [day, list] of byDay.entries()) {
+    if (list.length < 2) continue;
+    for (let i = 0; i < list.length; i += 1) {
+      for (let j = i + 1; j < list.length; j += 1) {
+        const a = list[i];
+        const b = list[j];
+        const totalsA = ctx.totals(a);
+        const totalsB = ctx.totals(b);
+        if (totalsA.sets === 0 || totalsB.sets === 0) continue;
+        const sameExercises = (a.exercises ?? []).length === (b.exercises ?? []).length;
+        const volumeGap = Math.abs(totalsA.volumeKg - totalsB.volumeKg) / Math.max(1, Math.max(totalsA.volumeKg, totalsB.volumeKg));
+        if (sameExercises && volumeGap < 0.02) {
+          duplicates.push({
+            day,
+            ids: [a.id, b.id],
+            titles: [a.title ?? '(untitled)', b.title ?? '(untitled)'],
+            volumeKg: totalsA.volumeKg,
+          });
+        }
+      }
+    }
+  }
+  return duplicates;
+}
+
+function fragmentation(ctx) {
+  const titles = new Map();
+  for (const entry of ctx.workouts) {
+    for (const exercise of entry.exercises ?? []) {
+      const title = String(exercise.title ?? '').trim();
+      if (!title) continue;
+      const base = title.toLowerCase().replace(/\(([^)]*)\)/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+      const list = titles.get(base) ?? new Set();
+      list.add(title);
+      titles.set(base, list);
+    }
+  }
+  const groups = [];
+  for (const [base, variants] of titles.entries()) {
+    if (variants.size > 1 && base) groups.push({ base, variants: [...variants] });
+  }
+  return groups;
+}
+
+export function unitsLookConverted(ctx) {
+  const sample = [];
+  for (const workout of ctx.workouts) {
+    for (const exercise of workout.exercises ?? []) {
+      for (const set of exercise.sets ?? []) {
+        const weight = Number(set.weight_kg);
+        if (Number.isFinite(weight) && weight > 20) sample.push(weight);
+      }
+    }
+  }
+  if (sample.length < 30) return { suspicious: false, samples: sample.length, oddShare: null };
+  const odd = sample.filter((weight) => Math.abs(weight * 2 - Math.round(weight * 2)) > 0.001);
+  const oddShare = round1(percentage(odd.length, sample.length));
+  return { suspicious: oddShare > 60, samples: sample.length, oddShare };
+}
+
+export function dataQuality(ctx) {
+  const checks = [];
+  const overviewRpe = { logged: 0, missing: 0, duration: 0, workouts: 0 };
+  for (const workout of ctx.workouts) {
+    const totals = ctx.totals(workout);
+    overviewRpe.logged += totals.rpeLogged ?? 0;
+    overviewRpe.missing += totals.rpeMissing ?? 0;
+    if (totals.durationMin != null) overviewRpe.duration += 1;
+    overviewRpe.workouts += 1;
+  }
+  const totalRated = overviewRpe.logged + overviewRpe.missing;
+  const rpeShare = percentage(overviewRpe.logged, totalRated);
+  checks.push(
+    check(
+      'rpe',
+      'RPE coverage',
+      totalRated === 0 ? 'unknown' : rpeShare >= 80 ? 'good' : rpeShare >= 40 ? 'warn' : 'bad',
+      totalRated === 0
+        ? 'No working sets logged yet.'
+        : `${overviewRpe.logged} of ${totalRated} working sets carry an RPE (${rpeShare}%).`,
+      'RPE powers effective-set accounting, fatigue-aware 1RM estimates and deload advice. Log it on top sets at least.',
+      rpeShare,
+      80,
+    ),
+  );
+
+  const ageHours = ctx.syncedAt ? Math.round((Date.now() - new Date(ctx.syncedAt).getTime()) / 3_600_000) : null;
+  checks.push(
+    check(
+      'freshness',
+      'Data freshness',
+      ageHours == null ? 'bad' : ageHours <= 24 ? 'good' : ageHours <= 72 ? 'warn' : 'bad',
+      ageHours == null ? 'Never synced.' : `Cache is ${ageHours} hour${ageHours === 1 ? '' : 's'} old.`,
+      'Press Sync after training so the dashboard, coach and recommendations see your latest sessions.',
+      ageHours,
+      24,
+    ),
+  );
+
+  const latestMeasurement = ctx.measurements[0];
+  const measurementAge = latestMeasurement ? daysBetween(dayKey(latestMeasurement.date), todayKey()) : null;
+  const bodyweightSets = ctx.workouts.reduce((total, workout) => total + (ctx.totals(workout).bodyweightSets ?? 0), 0);
+  checks.push(
+    check(
+      'bodyweight',
+      'Body-weight tracking',
+      measurementAge == null ? 'bad' : measurementAge <= 14 ? 'good' : measurementAge <= 45 ? 'warn' : 'bad',
+      measurementAge == null
+        ? 'No body measurements logged.'
+        : `Latest body weight is ${measurementAge} day${measurementAge === 1 ? '' : 's'} old.`,
+      bodyweightSets > 0
+        ? `${bodyweightSets} bodyweight sets are currently excluded from tonnage because no nearby body weight exists — log your weight weekly.`
+        : 'Body weight feeds relative-strength tiers, lean-mass/FFMI tracking and bodyweight exercise volume.',
+      measurementAge,
+      14,
+    ),
+  );
+
+  const durationShare = percentage(overviewRpe.duration, overviewRpe.workouts);
+  checks.push(
+    check(
+      'duration',
+      'Session duration',
+      overviewRpe.workouts === 0 ? 'unknown' : durationShare >= 90 ? 'good' : durationShare >= 60 ? 'warn' : 'bad',
+      overviewRpe.workouts === 0 ? 'No workouts yet.' : `${durationShare}% of workouts have start and end times.`,
+      'Durations drive density (kg/min) and time-under-load trends. Finish workouts in Hevy rather than leaving them open.',
+      durationShare,
+      90,
+    ),
+  );
+
+  checks.push(
+    check(
+      'templates',
+      'Exercise library',
+      !ctx.taxonomy.hasTemplateData ? 'warn' : 'good',
+      ctx.taxonomy.hasTemplateData
+        ? `${ctx.taxonomy.coverage.fromHevy} exercise templates synced; ${ctx.taxonomy.coverage.inferred} exercises classified from their names.`
+        : 'No Hevy exercise templates synced, so muscle groups are inferred from exercise names.',
+      'Sync with the read-exercise scope enabled to get exact primary/secondary muscle groups and equipment.',
+      ctx.taxonomy.coverage.fromHevy,
+      null,
+    ),
+  );
+
+  const duplicates = workoutDuplicates(ctx);
+  checks.push(
+    check(
+      'duplicates',
+      'Duplicate sessions',
+      duplicates.length === 0 ? 'good' : 'warn',
+      duplicates.length === 0 ? 'No suspicious duplicates found.' : `${duplicates.length} pair(s) of workouts on the same day with near-identical volume.`,
+      'Delete accidental duplicates in Hevy, otherwise PRs and volume are double counted.',
+      duplicates.length,
+      0,
+    ),
+  );
+
+  const units = unitsLookConverted(ctx);
+  checks.push(
+    check(
+      'units',
+      'Weight units',
+      units.oddShare == null ? 'unknown' : units.suspicious ? 'warn' : 'good',
+      units.oddShare == null
+        ? 'Not enough weighted sets to judge units.'
+        : `${units.oddShare}% of heavy sets are non-round kilograms, which usually means they were entered in pounds.`,
+      'The API always reports kilograms. Use the kg/lb toggle for display rather than converting weights by hand.',
+      units.oddShare,
+      null,
+    ),
+  );
+
+  const fragments = fragmentation(ctx);
+  checks.push(
+    check(
+      'names',
+      'Exercise naming',
+      fragments.length === 0 ? 'good' : 'warn',
+      fragments.length === 0
+        ? 'Exercise names are consistent.'
+        : `${fragments.length} exercise name(s) appear in multiple spellings, splitting their history.`,
+      'Log the same variation under one Hevy exercise template so trends and PRs stay in one series.',
+      fragments.length,
+      0,
+    ),
+  );
+
+  const weighted = checks.filter((entry) => CODE_SCORE[entry.code] != null);
+  const totalWeight = weighted.reduce((total, entry) => total + (WEIGHTS[entry.id] ?? 1), 0);
+  const score = Math.round(
+    (weighted.reduce((total, entry) => total + CODE_SCORE[entry.code] * (WEIGHTS[entry.id] ?? 1), 0) / totalWeight) * 100,
+  );
+  const grade = score >= 85 ? 'A' : score >= 70 ? 'B' : score >= 55 ? 'C' : score >= 40 ? 'D' : 'E';
+  return {
+    score,
+    grade,
+    checks,
+    issues: checks.filter((entry) => entry.code === 'bad' || entry.code === 'warn'),
+    duplicates,
+    fragmentation: fragments,
+    units,
+    stats: {
+      workouts: overviewRpe.workouts,
+      sets: totalRated,
+      rpeCoveragePct: rpeShare,
+      durationCoveragePct: durationShare,
+      templatesFromHevy: ctx.taxonomy.coverage.fromHevy,
+      measurements: ctx.measurements.length,
+      syncedAt: ctx.syncedAt,
+    },
+  };
+}

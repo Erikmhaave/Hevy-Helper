@@ -1,193 +1,243 @@
-const WORKING_SET_TYPES = new Set(['normal', 'dropset', 'failure']);
+import { dayKey, round1, todayKey, addDays, daysBetween, weekKey, weekdayIndex, average } from './util.js';
+import { workoutTotals } from './sets.js';
 
-function setVolume(set) {
-  const w = Number(set.weight_kg) || 0;
-  const r = Number(set.reps) || 0;
-  return w * r;
+const FREQ_WINDOW_DAYS = 183;
+const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function workoutStats(workout, context = {}) {
+  return workoutTotals(workout, context);
 }
 
-export function workoutStats(workout) {
-  let volume = 0;
-  let sets = 0;
-  let reps = 0;
-  let heaviest = 0;
+export function streakDays(days, today = todayKey()) {
+  const set = new Set(days);
+  let cursor = set.has(today) ? today : addDays(today, -1);
+  let streak = 0;
+  while (set.has(cursor)) {
+    streak += 1;
+    cursor = addDays(cursor, -1);
+  }
+  return streak;
+}
+
+export function weekStreak(weekKeys, today = todayKey()) {
+  const set = new Set(weekKeys.filter(Boolean));
+  let cursor = weekKey(today);
+  if (!set.has(cursor)) cursor = addDays(cursor, -7);
+  let streak = 0;
+  while (set.has(cursor)) {
+    streak += 1;
+    cursor = addDays(cursor, -7);
+  }
+  return streak;
+}
+
+export function longestRun(days) {
+  const sorted = [...new Set(days)].sort();
+  let best = 0;
+  let run = 0;
+  let previous = null;
+  for (const day of sorted) {
+    if (previous == null) run = 1;
+    else run = daysBetween(previous, day) === 1 ? run + 1 : 1;
+    best = Math.max(best, run);
+    previous = day;
+  }
+  return best;
+}
+
+export function computeOverview(ctx) {
+  const workouts = ctx.workouts;
+  const chronological = [...workouts].sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
+  const days = chronological.map((workout) => dayKey(workout.start_time)).filter(Boolean);
+  const daySet = new Set(days);
+  const months = new Map();
+  const weeks = new Map();
+  const weekdays = new Array(7).fill(0);
+  let totalVolume = 0;
+  let totalSets = 0;
+  let effectiveSets = 0;
+  let totalReps = 0;
+  let totalMinutes = 0;
+  let cardioMinutes = 0;
+  let distanceMeters = 0;
+  let heaviestKg = 0;
   let rpeSum = 0;
   let rpeCount = 0;
-  for (const ex of workout.exercises ?? []) {
-    for (const set of ex.sets ?? []) {
-      if (!WORKING_SET_TYPES.has(set.type)) continue;
-      sets += 1;
-      volume += setVolume(set);
-      reps += Number(set.reps) || 0;
-      heaviest = Math.max(heaviest, Number(set.weight_kg) || 0);
-      const rpe = Number(set.rpe);
-      if (Number.isFinite(rpe) && rpe > 0) {
-        rpeSum += rpe;
-        rpeCount += 1;
-      }
-    }
-  }
-  const start = new Date(workout.start_time);
-  const end = new Date(workout.end_time);
-  const durationMin = Number.isFinite(end - start) ? Math.round((end - start) / 60000) : null;
-  const densityKgPerMin = durationMin && durationMin > 0 ? volume / durationMin : null;
-  return {
-    volumeKg: Math.round(volume),
-    sets,
-    reps,
-    heaviestKg: heaviest,
-    durationMin,
-    avgRpe: rpeCount ? Math.round((rpeSum / rpeCount) * 10) / 10 : null,
-    densityKgPerMin: densityKgPerMin == null ? null : Math.round(densityKgPerMin * 10) / 10,
-  };
-}
-
-export function computeOverview(workouts) {
-  const sorted = [...workouts].sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
-  const totalVolume = sorted.reduce((s, w) => s + workoutStats(w).volumeKg, 0);
-  const totalSets = sorted.reduce((s, w) => s + workoutStats(w).sets, 0);
-  const now = new Date();
-  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const thisMonth = sorted.filter((w) => w.start_time?.startsWith(monthKey));
-  const monthVolume = thisMonth.reduce((s, w) => s + workoutStats(w).volumeKg, 0);
-
-  const days = new Set(sorted.map((w) => w.start_time?.slice(0, 10)));
-  let streak = 0;
-  const cursor = new Date(now);
-  if (!days.has(cursor.toISOString().slice(0, 10))) cursor.setDate(cursor.getDate() - 1);
-  while (days.has(cursor.toISOString().slice(0, 10))) {
-    streak += 1;
-    cursor.setDate(cursor.getDate() - 1);
-  }
-
-  let longestStreak = 0;
-  let run = 0;
-  let prev = null;
-  for (const d of [...days].sort()) {
-    if (prev != null) {
-      const gap = (new Date(d + 'T00:00:00Z') - new Date(prev + 'T00:00:00Z')) / 86_400_000;
-      run = gap === 1 ? run + 1 : 1;
-    } else {
-      run = 1;
-    }
-    longestStreak = Math.max(longestStreak, run);
-    prev = d;
-  }
-
-  const totalReps = sorted.reduce((s, w) => s + workoutStats(w).reps, 0);
-  const durations = sorted.map((w) => workoutStats(w).durationMin).filter((d) => d != null);
-  const totalMinutes = durations.reduce((s, d) => s + d, 0);
-  const avgDurationMin = durations.length ? Math.round(totalMinutes / durations.length) : null;
-  const rpeVals = sorted.flatMap((w) => (w.exercises ?? []).flatMap((ex) => (ex.sets ?? [])
-    .filter((s) => WORKING_SET_TYPES.has(s.type) && Number(s.rpe) > 0)
-    .map((s) => Number(s.rpe))));
-  const avgRpe = rpeVals.length ? Math.round((rpeVals.reduce((s, r) => s + r, 0) / rpeVals.length) * 10) / 10 : null;
-
-  const FREQ_WINDOW_DAYS = 183;
-  const nowT = Date.now();
-  const recentWorkouts = sorted.filter((w) => nowT - new Date(w.start_time).getTime() <= FREQ_WINDOW_DAYS * 86_400_000);
-  const freqSpanDays = recentWorkouts.length
-    ? Math.min(
-        FREQ_WINDOW_DAYS,
-        Math.max(7, (nowT - new Date(recentWorkouts[0].start_time).getTime()) / 86_400_000),
-      )
-    : FREQ_WINDOW_DAYS;
-  const workoutsPerWeek = Math.round((recentWorkouts.length / (freqSpanDays / 7)) * 10) / 10;
-
-  const weekdayCount = new Array(7).fill(0);
-  for (const w of sorted) {
-    const wd = new Date(w.start_time).getUTCDay();
-    if (Number.isFinite(wd)) weekdayCount[wd] += 1;
-  }
-  const weekdayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const weekdays = weekdayLabels.map((label, i) => ({ label, count: weekdayCount[i] }));
-
-  const weekKey = (iso) => {
-    const d = new Date(iso);
-    const day = d.getUTCDay() || 7;
-    const monday = new Date(d);
-    monday.setUTCDate(d.getUTCDate() - (day - 1));
-    return monday.toISOString().slice(0, 10);
-  };
-  const weeksWithTraining = new Set(sorted.map((w) => weekKey(w.start_time)));
-  let totalWeeks = 1;
-  if (sorted.length > 1) {
-    const firstWeek = weekKey(sorted[0].start_time);
-    const lastWeek = weekKey(sorted[sorted.length - 1].start_time);
-    totalWeeks = Math.max(1, Math.round(((new Date(lastWeek) - new Date(firstWeek)) / 7) / 86_400_000) + 1);
-  }
-  const consistencyPct = Math.min(100, Math.round((weeksWithTraining.size / totalWeeks) * 100));
-
-  const byMonth = new Map();
-  for (const w of sorted) {
-    const key = w.start_time?.slice(0, 7) ?? 'unknown';
-    const cur = byMonth.get(key) ?? { workouts: 0, volumeKg: 0, minutes: 0 };
-    const st = workoutStats(w);
-    cur.workouts += 1;
-    cur.volumeKg += st.volumeKg;
-    cur.minutes += st.durationMin ?? 0;
-    byMonth.set(key, cur);
-  }
-  const monthly = [...byMonth.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([month, v]) => ({ month, ...v }));
-
+  let durationCount = 0;
+  let warmupSets = 0;
+  let rpeMissing = 0;
   const exerciseMap = new Map();
-  for (const w of sorted) {
-    for (const ex of w.exercises ?? []) {
-      const key = ex.exercise_template_id || ex.title;
-      const cur = exerciseMap.get(key) ?? {
-        title: ex.title,
-        templateId: ex.exercise_template_id,
+
+  for (const workout of chronological) {
+    const totals = ctx.totals(workout);
+    const day = dayKey(workout.start_time);
+    totalVolume += totals.volumeKg;
+    totalSets += totals.sets;
+    effectiveSets += totals.effectiveSets;
+    totalReps += totals.reps;
+    totalMinutes += totals.durationMin ?? 0;
+    cardioMinutes += totals.cardioMinutes ?? 0;
+    distanceMeters += totals.distanceMeters ?? 0;
+    warmupSets += totals.warmupSets ?? 0;
+    rpeMissing += totals.rpeMissing ?? 0;
+    heaviestKg = Math.max(heaviestKg, totals.heaviestKg ?? 0);
+    if (totals.durationMin != null) durationCount += 1;
+    if (totals.avgRpe != null) {
+      rpeSum += totals.avgRpe * (totals.rpeLogged ?? 1);
+      rpeCount += totals.rpeLogged ?? 1;
+    }
+
+    if (day) {
+      const month = day.slice(0, 7);
+      const monthEntry = months.get(month) ?? { month, workouts: 0, volumeKg: 0, minutes: 0, cardioMinutes: 0 };
+      monthEntry.workouts += 1;
+      monthEntry.volumeKg += totals.volumeKg;
+      monthEntry.minutes += totals.durationMin ?? 0;
+      monthEntry.cardioMinutes += totals.cardioMinutes ?? 0;
+      months.set(month, monthEntry);
+
+      const wKey = weekKey(day);
+      const weekEntry = weeks.get(wKey) ?? { weekStart: wKey, sessions: 0, volumeKg: 0, effectiveSets: 0, minutes: 0 };
+      weekEntry.sessions += 1;
+      weekEntry.volumeKg += totals.volumeKg;
+      weekEntry.effectiveSets += totals.effectiveSets;
+      weekEntry.minutes += totals.durationMin ?? 0;
+      weeks.set(wKey, weekEntry);
+
+      const weekday = weekdayIndex(day);
+      if (Number.isFinite(weekday)) weekdays[weekday] += 1;
+    }
+
+    for (const exercise of workout.exercises ?? []) {
+      const stats = ctx.exerciseTotals(workout, exercise);
+      const key = exercise.exercise_template_id ? `id:${exercise.exercise_template_id}` : `title:${exercise.title}`;
+      const entry = exerciseMap.get(key) ?? {
+        title: stats.title,
+        templateId: stats.templateId,
+        primaryMuscle: stats.muscles.primary,
+        kind: stats.kind,
         sessions: 0,
         sets: 0,
+        effectiveSets: 0,
         volumeKg: 0,
         bestWeightKg: 0,
         bestReps: 0,
         bestE1rmKg: 0,
         lastDone: null,
       };
-      cur.sessions += 1;
-      for (const set of ex.sets ?? []) {
-        if (!WORKING_SET_TYPES.has(set.type)) continue;
-        const weight = Number(set.weight_kg) || 0;
-        const reps = Number(set.reps) || 0;
-        cur.sets += 1;
-        cur.volumeKg += weight * reps;
-        cur.bestWeightKg = Math.max(cur.bestWeightKg, weight);
-        if (weight > 0 && reps > 0) {
-          cur.bestReps = Math.max(cur.bestReps, reps);
-          const e1rm = weight * (1 + reps / 30);
-          cur.bestE1rmKg = Math.max(cur.bestE1rmKg, Math.round(e1rm * 10) / 10);
-        }
-      }
-      if (!cur.lastDone || w.start_time > cur.lastDone) cur.lastDone = w.start_time;
-      exerciseMap.set(key, cur);
+      entry.sessions += 1;
+      entry.sets += stats.sets;
+      entry.effectiveSets += stats.effectiveSets;
+      entry.volumeKg += stats.volumeKg;
+      entry.bestWeightKg = Math.max(entry.bestWeightKg, stats.heaviestKg);
+      entry.bestReps = Math.max(entry.bestReps, stats.heaviestKg > 0 ? stats.topReps : 0);
+      entry.bestE1rmKg = Math.max(entry.bestE1rmKg, stats.e1rmKg);
+      if (day && (!entry.lastDone || day > entry.lastDone)) entry.lastDone = day;
+      exerciseMap.set(key, entry);
     }
   }
+
+  const today = todayKey();
+  const nowT = Date.now();
+  const recentWorkouts = chronological.filter(
+    (workout) => nowT - new Date(workout.start_time).getTime() <= FREQ_WINDOW_DAYS * 86_400_000,
+  );
+  const freqSpanDays = recentWorkouts.length
+    ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, (nowT - new Date(recentWorkouts[0].start_time).getTime()) / 86_400_000))
+    : FREQ_WINDOW_DAYS;
+
+  const weekEntries = [...weeks.values()].sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+  const allWeekKeys = weekEntries.map((entry) => entry.weekStart);
+  let totalWeeks = 1;
+  if (allWeekKeys.length > 1) {
+    totalWeeks = Math.max(1, Math.round(daysBetween(allWeekKeys[0], allWeekKeys[allWeekKeys.length - 1]) / 7) + 1);
+  }
+  const consistencyPct = Math.min(100, Math.round((allWeekKeys.length / totalWeeks) * 100));
+  const last12Weeks = [];
+  for (let index = 11; index >= 0; index -= 1) {
+    const start = addDays(weekKey(today), -index * 7);
+    const entry = weeks.get(start);
+    last12Weeks.push({
+      weekStart: start,
+      sessions: entry?.sessions ?? 0,
+      volumeKg: Math.round(entry?.volumeKg ?? 0),
+      effectiveSets: round1(entry?.effectiveSets ?? 0),
+      minutes: Math.round(entry?.minutes ?? 0),
+    });
+  }
+
+  const monthKeys = [...months.keys()].sort();
+  const thisMonth = months.get(today.slice(0, 7)) ?? { workouts: 0, volumeKg: 0, minutes: 0 };
   const topExercises = [...exerciseMap.values()]
     .sort((a, b) => b.volumeKg - a.volumeKg)
     .slice(0, 12)
-    .map((e) => ({ ...e, volumeKg: Math.round(e.volumeKg) }));
+    .map((entry) => ({
+      ...entry,
+      volumeKg: Math.round(entry.volumeKg),
+      effectiveSets: round1(entry.effectiveSets),
+      bestWeightKg: round1(entry.bestWeightKg),
+      bestE1rmKg: round1(entry.bestE1rmKg),
+    }));
+
+  const bodyweightSeries = ctx.measurements
+    .filter((entry) => Number(entry.weight_kg) > 0)
+    .map((entry) => ({ date: dayKey(entry.date), weightKg: Number(entry.weight_kg) }))
+    .filter((entry) => entry.date)
+    .sort((a, b) => a.date.localeCompare(b.date));
 
   return {
-    totalWorkouts: sorted.length,
+    totalWorkouts: chronological.length,
     totalVolumeKg: Math.round(totalVolume),
     totalSets,
+    effectiveSets: round1(effectiveSets),
     totalReps,
-    totalMinutes,
-    avgDurationMin,
-    avgRpe,
-    workoutsPerWeek,
+    totalMinutes: Math.round(totalMinutes),
+    avgDurationMin: durationCount ? Math.round(totalMinutes / durationCount) : null,
+    avgRpe: rpeCount ? round1(rpeSum / rpeCount) : null,
+    workoutsPerWeek: round1(recentWorkouts.length / (freqSpanDays / 7)),
     consistencyPct,
-    longestStreakDays: longestStreak,
-    weekdays,
-    workoutsThisMonth: thisMonth.length,
-    volumeThisMonthKg: Math.round(monthVolume),
-    currentStreakDays: streak,
-    firstWorkout: sorted[0]?.start_time ?? null,
-    lastWorkout: sorted[sorted.length - 1]?.start_time ?? null,
-    monthly,
+    currentStreakDays: streakDays([...daySet], today),
+    longestStreakDays: longestRun([...daySet]),
+    currentWeekStreak: weekStreak(allWeekKeys, today),
+    longestWeekStreak: longestRun(allWeekKeys),
+    workoutsThisMonth: thisMonth.workouts,
+    volumeThisMonthKg: Math.round(thisMonth.volumeKg),
+    firstWorkout: chronological[0]?.start_time ?? null,
+    lastWorkout: chronological[chronological.length - 1]?.start_time ?? null,
+    lastWorkoutDay: days.length ? days[days.length - 1] : null,
+    daysSinceLastWorkout: days.length ? daysBetween(days[days.length - 1], today) : null,
+    weekdays: WEEKDAY_LABELS.map((label, index) => ({ label, count: weekdays[index] })),
+    monthly: monthKeys.map((month) => ({
+      month,
+      workouts: months.get(month).workouts,
+      volumeKg: Math.round(months.get(month).volumeKg),
+      minutes: Math.round(months.get(month).minutes),
+      cardioMinutes: Math.round(months.get(month).cardioMinutes ?? 0),
+    })),
+    last12Weeks,
     topExercises,
+    cardioMinutes: Math.round(cardioMinutes),
+    distanceMeters: Math.round(distanceMeters),
+    heaviestKg: round1(heaviestKg),
+    warmupSets,
+    rpeMissing,
+    bodyweight: bodyweightSeries.length
+      ? {
+          latestKg: round1(bodyweightSeries[bodyweightSeries.length - 1].weightKg),
+          firstKg: round1(bodyweightSeries[0].weightKg),
+          samples: bodyweightSeries.length,
+          latestDate: bodyweightSeries[bodyweightSeries.length - 1].date,
+        }
+      : null,
+    weeklyAverageKg: last12Weeks.length ? Math.round(average(last12Weeks.slice(-4).map((week) => week.volumeKg))) : 0,
+    generatedAt: new Date().toISOString(),
   };
+}
+
+export function weeklyVolume(ctx, { weeks = 12 } = {}) {
+  return computeOverview(ctx).last12Weeks.slice(-weeks);
+}
+
+export function consistencySeries(ctx, { weeks = 12 } = {}) {
+  return computeOverview(ctx).last12Weeks.slice(-weeks);
 }

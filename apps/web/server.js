@@ -3,12 +3,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { authorizeUrl, exchangeCode, HevyClient } from './lib/hevy.js';
+import { authorizeUrl, exchangeCode, HevyClient, ScopeError } from './lib/hevy.js';
 import { SecureFileStore, JsonCache } from './lib/store.js';
-import { computeOverview, workoutStats } from './lib/analytics.js';
-import { computeProgress } from './lib/progress.js';
-import { exerciseList, exerciseDetail, recentRecords } from './lib/exercises.js';
+import { workoutStats } from './lib/analytics.js';
+import { exerciseDetailFor, personalRecordsFor, recordTimeline, allTimeRecords, warmupFor } from './lib/exercises.js';
 import { SYSTEM_PROMPT, TOOL_DEFINITIONS, createToolRunner, estimateTokens } from './lib/coach.js';
+import { getDerived, invalidateDerived } from './lib/derived.js';
+import { muscleBalance, recommendToday, detectSplit, trainingGaps, volumeLandmarkReport, antagonistReport } from './lib/balance.js';
+import { comparePeriods, relativeStrengthReport } from './lib/period.js';
+import { dataQuality } from './lib/insights.js';
+import { routineAdherence } from './lib/routines.js';
+import { goalProgress, sanitizeGoals } from './lib/goals.js';
+import { buildReportHtml, exportCsv, exportJson } from './lib/report.js';
+import { dayKey, todayKey } from './lib/util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -17,12 +24,16 @@ function loadEnv() {
   try {
     const raw = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
     for (const line of raw.split('\n')) {
-      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-      if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+      const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (match && !process.env[match[1]]) process.env[match[1]] = match[2].replace(/^["']|["']$/g, '');
     }
   } catch {}
 }
 loadEnv();
+
+function bool(value) {
+  return ['1', 'true', 'yes', 'on'].includes(String(value ?? '').toLowerCase());
+}
 
 const config = {
   clientId: process.env.HEVY_CLIENT_ID || '',
@@ -34,6 +45,13 @@ const config = {
   mistralModel: process.env.MISTRAL_MODEL || 'mistral-small-latest',
   mistralMaxTokens: Number(process.env.MISTRAL_MAX_TOKENS || 2048),
   mistralBaseUrl: (process.env.MISTRAL_BASE_URL || 'https://api.mistral.ai').replace(/\/+$/, ''),
+  writeEnabled: bool(process.env.HEVY_WRITE),
+  webhookEnabled: bool(process.env.HEVY_WEBHOOK),
+  autoSyncStaleHours: Number(process.env.AUTO_SYNC_STALE_HOURS || 6),
+  templateTtlDays: Number(process.env.TEMPLATE_TTL_DAYS || 30),
+  routineTtlHours: Number(process.env.ROUTINE_TTL_HOURS || 12),
+  aiRequestsPerHour: Number(process.env.AI_REQUESTS_PER_HOUR || 40),
+  chatHistoryLimit: Number(process.env.CHAT_HISTORY_LIMIT || 80),
 };
 
 if (!config.sessionSecret) {
@@ -48,6 +66,8 @@ if (!config.sessionSecret) {
 
 const sessions = new SecureFileStore('sessions.enc', config.sessionSecret);
 const cache = new JsonCache('cache.json', config.sessionSecret);
+const goalsStore = new SecureFileStore('goals.enc', config.sessionSecret);
+const chatStore = new SecureFileStore('chats.enc', config.sessionSecret);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -57,14 +77,15 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
 };
 
 function parseCookies(req) {
   const out = {};
   const raw = req.headers.cookie || '';
   for (const part of raw.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx > -1) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    const index = part.indexOf('=');
+    if (index > -1) out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
   }
   return out;
 }
@@ -74,8 +95,8 @@ const SESSION_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 function gcSessions() {
   const now = Date.now();
   for (const sid of sessions.keys()) {
-    const s = sessions.get(sid);
-    if (s?.createdAt && now - s.createdAt > SESSION_MAX_AGE_MS) sessions.delete(sid);
+    const session = sessions.get(sid);
+    if (session?.createdAt && now - session.createdAt > SESSION_MAX_AGE_MS) sessions.delete(sid);
   }
 }
 gcSessions();
@@ -83,13 +104,13 @@ gcSessions();
 function getSession(req) {
   const sid = parseCookies(req)['hh_sid'];
   if (!sid) return null;
-  const s = sessions.get(sid);
-  if (!s) return null;
-  if (s.createdAt && Date.now() - s.createdAt > SESSION_MAX_AGE_MS) {
+  const session = sessions.get(sid);
+  if (!session) return null;
+  if (session.createdAt && Date.now() - session.createdAt > SESSION_MAX_AGE_MS) {
     sessions.delete(sid);
     return null;
   }
-  return { sid, ...s };
+  return { sid, ...session };
 }
 
 function makeClient(session) {
@@ -105,16 +126,16 @@ function makeClient(session) {
   );
 }
 
-function cacheKey(session) {
+function userKey(session) {
   return `user:${session.tokens?.user_id || session.sid}`;
 }
 
 function getCached(session) {
-  return cache.get(cacheKey(session)) ?? null;
+  return cache.get(userKey(session)) ?? null;
 }
 
 function setCached(session, value) {
-  cache.set(cacheKey(session), value);
+  cache.set(userKey(session), value);
 }
 
 const isHttps = config.redirectUri.startsWith('https://');
@@ -123,7 +144,8 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+  'Content-Security-Policy':
+    "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'",
   ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
 };
 
@@ -132,8 +154,8 @@ function cookieFlags() {
 }
 
 function isCrossSiteNavigation(req) {
-  const s = req.headers['sec-fetch-site'];
-  return !!s && s !== 'same-origin' && s !== 'same-site' && s !== 'none';
+  const site = req.headers['sec-fetch-site'];
+  return !!site && site !== 'same-origin' && site !== 'same-site' && site !== 'none';
 }
 
 function sendJson(res, status, obj, headers = {}) {
@@ -147,51 +169,70 @@ function sendJson(res, status, obj, headers = {}) {
   res.end(body);
 }
 
-function readBody(req, limit = 512 * 1024) {
+function sendText(res, status, text, contentType, headers = {}) {
+  res.writeHead(status, {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS,
+    ...headers,
+  });
+  res.end(text);
+}
+
+function readRawBody(req, limit = 512 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
-    req.on('data', (c) => {
-      size += c.length;
+    req.on('data', (chunk) => {
+      size += chunk.length;
       if (size > limit) {
-        const err = new Error('Body too large');
-        err.statusCode = 413;
-        reject(err);
+        const error = new Error('Body too large');
+        error.statusCode = 413;
+        reject(error);
         req.destroy();
         return;
       }
-      chunks.push(c);
+      chunks.push(chunk);
     });
-    req.on('end', () => {
-      try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-      } catch {
-        const err = new Error('Invalid JSON body');
-        err.statusCode = 400;
-        reject(err);
-      }
-    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
 }
 
+async function readBody(req, limit = 512 * 1024) {
+  const raw = await readRawBody(req, limit);
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const error = new Error('Invalid JSON body');
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
 const syncInFlight = new Set();
 
-async function syncUserData(session) {
+async function syncUserData(session, { reasons = ['manual'] } = {}) {
   if (syncInFlight.has(session.sid)) throw Object.assign(new Error('Sync already in progress'), { statusCode: 409 });
   syncInFlight.add(session.sid);
   try {
-    return await doSyncUserData(session);
+    return await doSyncUserData(session, reasons);
   } finally {
     syncInFlight.delete(session.sid);
   }
 }
 
-async function doSyncUserData(session) {
+function hoursSince(iso) {
+  return iso ? (Date.now() - new Date(iso).getTime()) / 3_600_000 : Infinity;
+}
+
+async function doSyncUserData(session, reasons) {
   const client = makeClient(session);
-  const key = cacheKey(session);
+  const key = userKey(session);
   const existing = cache.get(key);
   const eventsSince = existing?.lastEventSync || existing?.syncedAt || new Date(0).toISOString();
+  const warnings = [];
 
   const countRes = await client.getWorkoutCount();
   const remoteCount = typeof countRes === 'number' ? countRes : countRes?.count ?? countRes?.workout_count ?? 0;
@@ -208,21 +249,21 @@ async function doSyncUserData(session) {
       const events = await client.getWorkoutEvents(eventsSince);
       const deleted = new Set();
       const updated = [];
-      for (const ev of events) {
-        const id = ev.workoutId || ev.workout_id || ev.id;
+      for (const event of events) {
+        const id = event.workoutId || event.workout_id || event.id;
         if (!id) continue;
-        if ((ev.type || ev.event_type || '').includes('deleted')) deleted.add(id);
+        if ((event.type || event.event_type || '').includes('deleted')) deleted.add(id);
         else updated.push(id);
       }
-      workouts = workouts.filter((w) => !deleted.has(w.id));
+      workouts = workouts.filter((workout) => !deleted.has(workout.id));
       let next = 0;
       const worker = async () => {
         while (next < updated.length) {
           const id = updated[next++];
           try {
             const full = await client.getWorkout(id);
-            const idx = workouts.findIndex((w) => w.id === id);
-            if (idx >= 0) workouts[idx] = full;
+            const index = workouts.findIndex((workout) => workout.id === id);
+            if (index >= 0) workouts[index] = full;
             else workouts.push(full);
           } catch {}
         }
@@ -235,16 +276,60 @@ async function doSyncUserData(session) {
 
   const measurements = await client.getAllMeasurements({ pageSize: 10 }).catch(() => existing?.measurements ?? []);
 
+  let profile = existing?.profile ?? null;
+  try {
+    const info = await client.getProfile();
+    profile = info?.user ?? info ?? null;
+  } catch (err) {
+    if (err instanceof ScopeError) warnings.push({ scope: err.scope, path: '/user/info', at: new Date().toISOString() });
+  }
+
+  let templates = Array.isArray(existing?.templates) ? existing.templates : [];
+  let templatesSyncedAt = existing?.templatesSyncedAt ?? null;
+  if (!templates.length || hoursSince(templatesSyncedAt) > config.templateTtlDays * 24) {
+    try {
+      const fetched = await client.getExerciseTemplates({ pageSize: 10 });
+      if (fetched.length) {
+        templates = fetched;
+        templatesSyncedAt = new Date().toISOString();
+      }
+    } catch (err) {
+      if (err instanceof ScopeError) warnings.push({ scope: err.scope, path: '/exercise_templates', at: new Date().toISOString() });
+      else warnings.push({ scope: 'read-exercise', path: '/exercise_templates', at: new Date().toISOString(), message: err?.message ?? 'failed' });
+    }
+  }
+
+  let routines = Array.isArray(existing?.routines) ? existing.routines : [];
+  let routinesSyncedAt = existing?.routinesSyncedAt ?? null;
+  if (!routines.length || hoursSince(routinesSyncedAt) > config.routineTtlHours) {
+    try {
+      const fetched = await client.getRoutines({ pageSize: 10 });
+      routines = fetched;
+      routinesSyncedAt = new Date().toISOString();
+    } catch (err) {
+      if (err instanceof ScopeError) warnings.push({ scope: err.scope, path: '/routines', at: new Date().toISOString() });
+      else warnings.push({ scope: 'read-routine', path: '/routines', at: new Date().toISOString(), message: err?.message ?? 'failed' });
+    }
+  }
+
   const now = new Date().toISOString();
   const data = {
     workouts,
     measurements,
+    profile,
+    templates,
+    templatesSyncedAt,
+    routines,
+    routinesSyncedAt,
     syncedAt: now,
     lastEventSync: lastEventSync ?? now,
     syncMode,
     remoteCount,
+    scopeWarnings: warnings.length ? warnings : existing?.scopeWarnings ?? [],
+    lastSyncReasons: reasons,
   };
   cache.set(key, data);
+  invalidateDerived(key);
   return data;
 }
 
@@ -252,6 +337,20 @@ const MISTRAL_URL = `${config.mistralBaseUrl}/v1/chat/completions`;
 const AI_MAX_ROUNDS = 4;
 const AI_TOOL_RESULT_BUDGET = 40 * 1024;
 const AI_TOOL_RESULT_MAX = 12 * 1024;
+
+const aiUsage = new Map();
+
+function aiBudget(session) {
+  const now = Date.now();
+  const entry = aiUsage.get(session.sid) ?? { windowStart: now, count: 0 };
+  if (now - entry.windowStart > 3_600_000) {
+    entry.windowStart = now;
+    entry.count = 0;
+  }
+  entry.count += 1;
+  aiUsage.set(session.sid, entry);
+  return { allowed: entry.count <= config.aiRequestsPerHour, count: entry.count, limit: config.aiRequestsPerHour };
+}
 
 async function readErrorDetail(upstream) {
   let raw = '';
@@ -280,7 +379,7 @@ function mistralErrorHint(status) {
     return 'the API key was rejected — check it in the API key panel; it must be a Mistral API key from console.mistral.ai';
   }
   if (status === 404) return 'model or endpoint not found — pick another model from the dropdown';
-  if (status === 422) return 'the selected model rejected these parameters — try mistral-large-latest';
+  if (status === 422) return 'the selected model rejected these parameters — try mistral-large-2 or a newer model';
   if (status === 429) return 'Mistral rate limit — retry in a moment';
   if (status >= 500) return 'Mistral had a server error — retry in a moment';
   return 'see the message above';
@@ -318,8 +417,8 @@ function requestMistral({ model, messages, apiKey, signal, tools }) {
   });
 }
 
-async function readMistralStream(resM, handlers = {}) {
-  const reader = resM.body.getReader();
+async function readMistralStream(resMistral, handlers = {}) {
+  const reader = resMistral.body.getReader();
   const decoder = new TextDecoder();
   const toolCalls = new Map();
   let buffer = '';
@@ -329,10 +428,10 @@ async function readMistralStream(resM, handlers = {}) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    let idx;
-    while ((idx = buffer.indexOf('\n\n')) !== -1) {
-      const raw = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
+    let index;
+    while ((index = buffer.indexOf('\n\n')) !== -1) {
+      const raw = buffer.slice(0, index);
+      buffer = buffer.slice(index + 2);
       for (const line of raw.split('\n')) {
         if (!line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
@@ -348,12 +447,12 @@ async function readMistralStream(resM, handlers = {}) {
         if (choice.finish_reason) finishReason = choice.finish_reason;
         const delta = choice.delta ?? {};
         for (const call of delta.tool_calls ?? []) {
-          const index = call.index ?? 0;
-          const current = toolCalls.get(index) ?? { id: '', name: '', arguments: '' };
+          const callIndex = call.index ?? 0;
+          const current = toolCalls.get(callIndex) ?? { id: '', name: '', arguments: '' };
           if (call.id) current.id = call.id;
           if (call.function?.name) current.name += call.function.name;
           if (call.function?.arguments) current.arguments += call.function.arguments;
-          toolCalls.set(index, current);
+          toolCalls.set(callIndex, current);
           handlers.onToolCall?.(current);
         }
         if (typeof delta.content === 'string' && delta.content) {
@@ -370,19 +469,40 @@ async function readMistralStream(resM, handlers = {}) {
   };
 }
 
-async function handleAnalyze(req, res, session) {
-  const body = await readBody(req);
+function resolveMistralKey(req, session) {
   const authHeader = String(req.headers.authorization || '');
-  const mistralKey = (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '').trim();
+  const fromHeader = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  return fromHeader || session?.mistralKey || '';
+}
+
+function readChat(session) {
+  const stored = chatStore.get(userKey(session));
+  return Array.isArray(stored?.messages) ? stored : { messages: [], updatedAt: null };
+}
+
+function appendChat(session, entries) {
+  const current = readChat(session);
+  const messages = [...current.messages, ...entries].slice(-config.chatHistoryLimit);
+  chatStore.set(userKey(session), { messages, updatedAt: new Date().toISOString() });
+  return messages;
+}
+
+async function handleAnalyze(req, res, session) {
+  const budget = aiBudget(session);
+  if (!budget.allowed) {
+    return sendJson(res, 429, { error: `AI request budget exhausted (${budget.limit}/hour). Try again later.` });
+  }
+  const body = await readBody(req);
+  const mistralKey = resolveMistralKey(req, session);
   const model = String(body.model || config.mistralModel || 'mistral-small-latest').slice(0, 64);
   const history = Array.isArray(body.messages)
     ? body.messages
         .slice(-30)
-        .map((m) => ({
-          role: m && m.role === 'assistant' ? 'assistant' : 'user',
-          content: String((m && m.content) || '').slice(0, 4000),
+        .map((message) => ({
+          role: message && message.role === 'assistant' ? 'assistant' : 'user',
+          content: String((message && message.content) || '').slice(0, 4000),
         }))
-        .filter((m) => m.content)
+        .filter((message) => message.content)
     : [];
   if (!mistralKey) return sendJson(res, 400, { error: 'Mistral API key is required' });
   if (!history.length) return sendJson(res, 400, { error: 'Message is required' });
@@ -390,7 +510,8 @@ async function handleAnalyze(req, res, session) {
   const cached = getCached(session);
   if (!cached) return sendJson(res, 409, { error: 'Sync your Hevy data first' });
 
-  const runner = createToolRunner(cached);
+  const goals = goalStoreFor(session);
+  const runner = createToolRunner(cached, { userKey: userKey(session), goals });
   const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
 
   const controller = new AbortController();
@@ -400,7 +521,7 @@ async function handleAnalyze(req, res, session) {
   });
 
   const toolLog = [];
-  let budget = AI_TOOL_RESULT_BUDGET;
+  let budgetBytes = AI_TOOL_RESULT_BUDGET;
   let promptChars = 0;
   let rounds = 0;
   let streamStarted = false;
@@ -435,7 +556,7 @@ async function handleAnalyze(req, res, session) {
     }
     let sawToolCall = false;
     let emittedText = false;
-    const round = await readMistralStream(upstream, {
+    return readMistralStream(upstream, {
       onToolCall: () => {
         if (sawToolCall) return;
         sawToolCall = true;
@@ -448,7 +569,6 @@ async function handleAnalyze(req, res, session) {
         emit({ delta: text });
       },
     });
-    return round;
   };
 
   try {
@@ -468,7 +588,7 @@ async function handleAnalyze(req, res, session) {
         if (!call.name) continue;
         const args = parseToolArguments(call.arguments);
         const encoded = JSON.stringify(runner.call(call.name, args));
-        const cap = Math.min(budget, AI_TOOL_RESULT_MAX);
+        const cap = Math.min(budgetBytes, AI_TOOL_RESULT_MAX);
         const truncated = encoded.length > cap;
         const payload = truncated
           ? JSON.stringify({
@@ -478,7 +598,7 @@ async function handleAnalyze(req, res, session) {
               hint: 'Narrow the request: fewer days, a smaller limit, or one exercise at a time.',
             })
           : encoded;
-        budget = Math.max(0, budget - payload.length);
+        budgetBytes = Math.max(0, budgetBytes - payload.length);
         const entry = { name: call.name, arguments: args, bytes: payload.length, truncated };
         toolLog.push(entry);
         emit({ tool: entry });
@@ -501,16 +621,22 @@ async function handleAnalyze(req, res, session) {
         role: 'user',
         content: 'Tool budget exhausted. Answer now using only the tool results above and state explicitly what you could not determine.',
       });
-      await runRound(null);
+      round = await runRound(null);
     }
+    const answer = round.content ?? '';
+    appendChat(session, [
+      { role: 'user', content: history[history.length - 1].content, at: new Date().toISOString() },
+      { role: 'assistant', content: answer, at: new Date().toISOString(), toolCalls: toolLog.map((entry) => entry.name) },
+    ]);
     emit({
       meta: {
         rounds,
         toolCalls: toolLog.length,
         promptTokensEst: estimateTokens(promptChars),
         promptChars,
-        toolResultBytes: AI_TOOL_RESULT_BUDGET - budget,
+        toolResultBytes: AI_TOOL_RESULT_BUDGET - budgetBytes,
         dataSyncedAt: cached.syncedAt ?? null,
+        budget: { used: budget.count, limit: budget.limit },
       },
     });
     if (canWrite()) {
@@ -518,16 +644,16 @@ async function handleAnalyze(req, res, session) {
       res.end();
     }
   } catch (err) {
-    const msg =
+    const message =
       err.name === 'AbortError'
         ? 'Mistral request timed out'
         : err.statusCode === 502
           ? err.message
           : 'Mistral request failed';
     if (!streamStarted && !res.headersSent) {
-      sendJson(res, 502, { error: msg });
+      sendJson(res, 502, { error: message });
     } else if (canWrite()) {
-      res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+      res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
       res.end();
     }
   } finally {
@@ -535,9 +661,8 @@ async function handleAnalyze(req, res, session) {
   }
 }
 
-async function handleVerifyKey(req, res) {
-  const authHeader = String(req.headers.authorization || '');
-  const mistralKey = (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '').trim();
+async function handleVerifyKey(req, res, session) {
+  const mistralKey = resolveMistralKey(req, session);
   if (!mistralKey) return sendJson(res, 400, { error: 'Mistral API key is required' });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
@@ -556,7 +681,7 @@ async function handleVerifyKey(req, res) {
       });
     }
     const body = await upstream.json().catch(() => ({}));
-    const models = Array.isArray(body.data) ? body.data.map((m) => m.id).filter(Boolean) : [];
+    const models = Array.isArray(body.data) ? body.data.map((entry) => entry.id).filter(Boolean) : [];
     return sendJson(res, 200, { ok: true, status: upstream.status, models: models.length, sample: models.slice(0, 6) });
   } catch (err) {
     const message = err.name === 'AbortError' ? 'Key check timed out' : 'Could not reach the Mistral API';
@@ -566,12 +691,116 @@ async function handleVerifyKey(req, res) {
   }
 }
 
+function goalStoreFor(session) {
+  const stored = goalsStore.get(userKey(session));
+  return sanitizeGoals(stored ?? {}, {});
+}
+
+function goalsPayload(session, cached) {
+  const derived = getDerived(cached, userKey(session));
+  const progress = derived.progress();
+  const payload = goalProgress({
+    goals: goalStoreFor(session),
+    overview: derived.overview(),
+    weight: progress.weight,
+    composition: progress.composition,
+    measurements: progress.measurements,
+    exercises: derived.exercises(),
+  });
+  return payload;
+}
+
+function features(session) {
+  return {
+    writeEnabled: config.writeEnabled,
+    webhookEnabled: config.webhookEnabled,
+    chatPersistence: true,
+    autoSyncStaleHours: config.autoSyncStaleHours,
+    templateTtlDays: config.templateTtlDays,
+    routineTtlHours: config.routineTtlHours,
+    aiRequestsPerHour: config.aiRequestsPerHour,
+    keyInSession: !!session.mistralKey,
+    units: getCached(session)?.profile?.weight_unit ?? session.tokens?.weight_unit ?? null,
+  };
+}
+
+function cachedSummary(cached) {
+  return {
+    syncedAt: cached.syncedAt ?? null,
+    syncMode: cached.syncMode ?? null,
+    remoteCount: cached.remoteCount ?? null,
+    workouts: cached.workouts?.length ?? 0,
+    measurements: cached.measurements?.length ?? 0,
+    templates: cached.templates?.length ?? 0,
+    templatesSyncedAt: cached.templatesSyncedAt ?? null,
+    routines: cached.routines?.length ?? 0,
+    routinesSyncedAt: cached.routinesSyncedAt ?? null,
+    staleHours: cached.syncedAt ? Math.round((Date.now() - new Date(cached.syncedAt).getTime()) / 3_600_000) : null,
+    scopeWarnings: cached.scopeWarnings ?? [],
+  };
+}
+
+async function handleBootstrap(req, res, session, url) {
+  const auto = url.searchParams.get('auto') === '1';
+  let cached = getCached(session);
+  let syncError = null;
+  const staleHours = cached?.syncedAt ? (Date.now() - new Date(cached.syncedAt).getTime()) / 3_600_000 : Infinity;
+  if (auto && (!cached || staleHours > config.autoSyncStaleHours)) {
+    try {
+      cached = await syncUserData(session, { reasons: [cached ? 'auto-stale' : 'auto-first'] });
+    } catch (err) {
+      syncError = err.message;
+      cached = getCached(session);
+    }
+  }
+  if (!cached) {
+    return sendJson(res, 200, {
+      loggedIn: true,
+      ready: false,
+      syncStatus: { syncedAt: null, workouts: 0 },
+      syncError,
+      features: features(session),
+    });
+  }
+  const derived = getDerived(cached, userKey(session));
+  const overview = derived.overview();
+  const quality = derived.quality();
+  return sendJson(res, 200, {
+    loggedIn: true,
+    ready: true,
+    me: { username: session.tokens?.username ?? null, profilePic: session.tokens?.profile_pic ?? null },
+    overview,
+    compare: derived.compare(28),
+    measurements: [...cached.measurements].slice(0, 120),
+    syncStatus: cachedSummary(cached),
+    syncError,
+    quality: { score: quality.score, grade: quality.grade, issues: quality.issues.length },
+    split: derived.split(),
+    today: { focus: derived.today().focus.slice(0, 2), weekday: derived.today().weekday },
+    goals: goalsPayload(session, cached),
+    features: features(session),
+  });
+}
+
+function handleUserInfo(req, res, session) {
+  sendJson(res, 200, {
+    loggedIn: true,
+    username: session.tokens?.username ?? null,
+    profilePic: session.tokens?.profile_pic ?? null,
+    features: features(session),
+    syncStatus: getCached(session) ? cachedSummary(getCached(session)) : null,
+  });
+}
+
 const routes = {
-  'POST /api/analyze/verify': (req, res) => handleVerifyKey(req, res),
+  'POST /api/analyze/verify': (req, res, session) => handleVerifyKey(req, res, session),
+  'POST /api/analyze': (req, res, session) => handleAnalyze(req, res, session),
+
+  'GET /api/bootstrap': (req, res, session, url) => handleBootstrap(req, res, session, url),
 
   'GET /api/analyze/preview': (req, res, session) => {
     const cached = getCached(session);
-    if (!cached) return sendJson(res, 404, { error: 'No data yet \u2014 sync first' });
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const syncedAt = cached.syncedAt ?? null;
     const ageHours = syncedAt ? Math.round((Date.now() - new Date(syncedAt).getTime()) / 3_600_000) : null;
     const contract = { systemPrompt: SYSTEM_PROMPT, tools: TOOL_DEFINITIONS };
@@ -580,10 +809,10 @@ const routes = {
       model: config.mistralModel,
       maxTokens: config.mistralMaxTokens,
       systemPrompt: SYSTEM_PROMPT,
-      tools: TOOL_DEFINITIONS.map((t) => ({
-        name: t.function.name,
-        description: t.function.description,
-        parameters: t.function.parameters,
+      tools: TOOL_DEFINITIONS.map((tool) => ({
+        name: tool.function.name,
+        description: tool.function.description,
+        parameters: tool.function.parameters,
       })),
       toolCount: TOOL_DEFINITIONS.length,
       contractChars: chars,
@@ -592,10 +821,18 @@ const routes = {
         maxRounds: AI_MAX_ROUNDS,
         toolResultBudgetBytes: AI_TOOL_RESULT_BUDGET,
         perToolResultMaxBytes: AI_TOOL_RESULT_MAX,
+        requestsPerHour: config.aiRequestsPerHour,
+      },
+      privacy: {
+        sendsToMistral: 'system prompt, your messages, tool schema and only the tool results the model asks for',
+        keyStorage: session.mistralKey ? 'this browser session keeps the key server-side (encrypted with SESSION_SECRET)' : 'the key lives in your browser and is sent per request',
+        chatPersistence: 'answers are stored in data/chats.enc on this device so a reload keeps the conversation',
       },
       data: {
         workouts: cached.workouts?.length ?? 0,
         measurements: cached.measurements?.length ?? 0,
+        templates: cached.templates?.length ?? 0,
+        routines: cached.routines?.length ?? 0,
         syncedAt,
         ageHours,
         stale: ageHours == null || ageHours > 24,
@@ -605,54 +842,62 @@ const routes = {
     });
   },
 
-  'GET /api/me': (req, res, session) => {
-    sendJson(res, 200, {
-      loggedIn: true,
-      username: session.tokens?.username ?? null,
-      profilePic: session.tokens?.profile_pic ?? null,
-    });
-  },
+  'GET /api/me': (req, res, session) => handleUserInfo(req, res, session),
 
   'POST /api/sync': async (req, res, session) => {
     try {
-      const data = await syncUserData(session);
-      const overview = computeOverview(data.workouts);
+      const data = await syncUserData(session, { reasons: ['manual'] });
+      const derived = getDerived(data, userKey(session));
       sendJson(res, 200, {
         syncedAt: data.syncedAt,
         mode: data.syncMode,
         workouts: data.workouts.length,
         measurements: data.measurements.length,
-        overview,
+        templates: data.templates?.length ?? 0,
+        routines: data.routines?.length ?? 0,
+        overview: derived.overview(),
+        syncStatus: cachedSummary(data),
       });
     } catch (err) {
       sendJson(res, err.statusCode || 502, { error: err.message });
     }
   },
 
-  'GET /api/overview': (req, res, session) => {
+  'GET /api/overview': (req, res, session, url) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    const days = Number(url.searchParams.get('compareDays') || 28);
     sendJson(res, 200, {
       syncedAt: cached.syncedAt,
-      overview: computeOverview(cached.workouts),
+      overview: derived.overview(),
+      compare: derived.compare(Number.isFinite(days) && days > 0 ? days : 28),
       measurements: cached.measurements,
+      syncStatus: cachedSummary(cached),
+      quality: { score: derived.quality().score, grade: derived.quality().grade },
     });
   },
 
   'GET /api/workouts': (req, res, session, url) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
-    const q = (url.searchParams.get('q') || '').toLowerCase();
+    const derived = getDerived(cached, userKey(session));
+    const ctx = derived.ctx;
+    const query = (url.searchParams.get('q') || '').toLowerCase();
+    const from = url.searchParams.get('from') || '';
+    const to = url.searchParams.get('to') || '';
     const page = Math.max(1, Number(url.searchParams.get('page') || 1));
     const pageSize = Math.min(50, Math.max(5, Number(url.searchParams.get('pageSize') || 20)));
-    let list = cached.workouts.map((w) => ({ ...w, stats: workoutStats(w) }));
-    if (q) {
+    let list = ctx.workouts.map((workout) => ({ ...workout, stats: workoutStats(workout, { templates: ctx.taxonomy }) }));
+    if (query) {
       list = list.filter(
-        (w) =>
-          (w.title || '').toLowerCase().includes(q) ||
-          (w.exercises ?? []).some((e) => (e.title || '').toLowerCase().includes(q)),
+        (workout) =>
+          (workout.title || '').toLowerCase().includes(query) ||
+          (workout.exercises ?? []).some((exercise) => (exercise.title || '').toLowerCase().includes(query)),
       );
     }
+    if (from) list = list.filter((workout) => dayKey(workout.start_time) >= from);
+    if (to) list = list.filter((workout) => dayKey(workout.start_time) <= to);
     const start = (page - 1) * pageSize;
     sendJson(res, 200, {
       total: list.length,
@@ -663,42 +908,343 @@ const routes = {
     });
   },
 
+  'GET /api/workouts/detail': (req, res, session, url) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    const id = url.searchParams.get('id') || '';
+    const workout = derived.ctx.workouts.find((entry) => entry.id === id);
+    if (!workout) return sendJson(res, 404, { error: 'Workout not found' });
+    sendJson(res, 200, {
+      workout,
+      stats: derived.ctx.totals(workout),
+      exercises: (workout.exercises ?? []).map((exercise) => ({
+        title: exercise.title,
+        notes: exercise.notes ?? '',
+        stats: derived.ctx.exerciseTotals(workout, exercise),
+        sets: exercise.sets ?? [],
+      })),
+    });
+  },
+
   'GET /api/exercises': (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
     sendJson(res, 200, {
-      topExercises: computeOverview(cached.workouts).topExercises,
-      exercises: exerciseList(cached.workouts),
+      exercises: derived.exercises(),
+      taxonomy: derived.ctx.taxonomy.coverage,
+      muscles: derived.ctx.taxonomy.hasTemplateData ? 'hevy' : 'inferred',
     });
   },
 
   'GET /api/exercises/detail': (req, res, session, url) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
     const key = url.searchParams.get('key') || '';
-    const detail = exerciseDetail(cached.workouts, key);
+    const detail = exerciseDetailFor(derived.ctx, key);
     if (!detail) return sendJson(res, 404, { error: 'Exercise not found' });
-    sendJson(res, 200, detail);
+    sendJson(res, 200, { ...detail, records: personalRecordsFor(derived.ctx, key), warmup: warmupFor(derived.ctx, key) });
   },
 
-  'GET /api/records': (req, res, session) => {
+  'GET /api/records': (req, res, session, url) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
-    sendJson(res, 200, { records: recentRecords(cached.workouts, 8) });
+    const derived = getDerived(cached, userKey(session));
+    const days = Number(url.searchParams.get('days') || 0);
+    sendJson(res, 200, {
+      recent: recordTimeline(derived.ctx, { limit: 20, days: Number.isFinite(days) ? days : 0 }),
+      allTime: allTimeRecords(derived.ctx),
+    });
   },
 
   'GET /api/progress': (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
-    sendJson(res, 200, computeProgress(cached.workouts, cached.measurements));
+    const derived = getDerived(cached, userKey(session));
+    sendJson(res, 200, {
+      ...derived.progress(),
+      relativeStrength: relativeStrengthReport(derived.ctx),
+    });
+  },
+
+  'GET /api/balance': (req, res, session, url) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    const days = Math.max(7, Math.min(120, Number(url.searchParams.get('days') || 28)));
+    sendJson(res, 200, {
+      balance: muscleBalance(derived.ctx, { days }),
+      landmarks: volumeLandmarkReport(derived.ctx),
+      antagonists: antagonistReport(derived.ctx),
+      split: detectSplit(derived.ctx),
+      gaps: trainingGaps(derived.ctx),
+      relativeStrength: derived.relative(),
+    });
+  },
+
+  'GET /api/today': (req, res, session, url) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    const forceType = url.searchParams.get('type');
+    const allowed = ['push', 'pull', 'legs', 'upper', 'lower', 'full'];
+    sendJson(res, 200, recommendToday(derived.ctx, { forceType: allowed.includes(forceType) ? forceType : null }));
+  },
+
+  'GET /api/compare': (req, res, session, url) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    const days = Math.max(7, Math.min(180, Number(url.searchParams.get('days') || 28)));
+    sendJson(res, 200, comparePeriods(derived.ctx, days));
+  },
+
+  'GET /api/quality': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    sendJson(res, 200, dataQuality(derived.ctx));
+  },
+
+  'GET /api/routines': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    sendJson(res, 200, routineAdherence(derived.ctx));
+  },
+
+  'GET /api/goals': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    sendJson(res, 200, goalsPayload(session, cached));
+  },
+
+  'PUT /api/goals': async (req, res, session) => {
+    const cached = getCached(session);
+    const body = await readBody(req);
+    const previous = goalsStore.get(userKey(session)) ?? {};
+    const next = sanitizeGoals(body ?? {}, previous);
+    goalsStore.set(userKey(session), next);
+    sendJson(res, 200, cached ? goalsPayload(session, cached) : { goals: next, hasGoals: true });
+  },
+
+  'GET /api/chat': (req, res, session) => {
+    sendJson(res, 200, readChat(session));
+  },
+
+  'DELETE /api/chat': (req, res, session) => {
+    chatStore.delete(userKey(session));
+    sendJson(res, 200, { ok: true });
+  },
+
+  'POST /api/key': async (req, res, session) => {
+    const body = await readBody(req);
+    const key = String(body.key ?? '').trim();
+    if (!key) return sendJson(res, 400, { error: 'Key is required' });
+    session.mistralKey = key;
+    sessions.set(session.sid, session);
+    sendJson(res, 200, { ok: true, keyInSession: true });
+  },
+
+  'DELETE /api/key': (req, res, session) => {
+    delete session.mistralKey;
+    sessions.set(session.sid, session);
+    sendJson(res, 200, { ok: true });
+  },
+
+  'GET /api/export.json': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    sendText(res, 200, exportJson(cached), 'application/json', {
+      'Content-Disposition': `attachment; filename="hevy-helper-${todayKey()}.json"`,
+    });
+  },
+
+  'GET /api/export.csv': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    sendText(res, 200, exportCsv(derived.ctx), 'text/csv; charset=utf-8', {
+      'Content-Disposition': `attachment; filename="hevy-helper-sets-${todayKey()}.csv"`,
+    });
+  },
+
+  'GET /api/report.html': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    const html = buildReportHtml({
+      overview: derived.overview(),
+      progress: derived.progress(),
+      balance: muscleBalance(derived.ctx),
+      quality: derived.quality(),
+      goals: goalsPayload(session, cached),
+      routines: derived.routines(),
+      records: recordTimeline(derived.ctx, { limit: 12 }),
+      compare: derived.compare(28),
+    });
+    sendText(res, 200, html, 'text/html; charset=utf-8', {
+      'Content-Disposition': `attachment; filename="hevy-helper-report-${todayKey()}.html"`,
+    });
+  },
+
+  'POST /api/measurements': async (req, res, session) => {
+    if (!config.writeEnabled) {
+      return sendJson(res, 403, { error: 'Write access is disabled. Set HEVY_WRITE=1 and add the modify-body-measurement scope.' });
+    }
+    const body = await readBody(req);
+    const date = String(body.date ?? todayKey());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendJson(res, 400, { error: 'date must be YYYY-MM-DD' });
+    const measurement = { date };
+    for (const [field, value] of Object.entries(body)) {
+      if (field === 'date') continue;
+      const number = Number(value);
+      if (Number.isFinite(number) && number > 0) measurement[field] = number;
+    }
+    if (Object.keys(measurement).length < 2) return sendJson(res, 400, { error: 'Provide at least one measurement value' });
+    const client = makeClient(session);
+    try {
+      const result = await client.createBodyMeasurement(measurement);
+      const cached = getCached(session);
+      if (cached) {
+        const measurements = [measurement, ...(cached.measurements ?? []).filter((entry) => dayKey(entry.date) !== date)].sort(
+          (a, b) => String(b.date).localeCompare(String(a.date)),
+        );
+        setCached(session, { ...cached, measurements, syncedAt: cached.syncedAt });
+        invalidateDerived(userKey(session));
+      }
+      sendJson(res, 200, { ok: true, measurement, upstream: result ?? null });
+    } catch (err) {
+      sendJson(res, err.code === 'missing_scope' ? 403 : 502, {
+        error: err.code === 'missing_scope' ? 'The OAuth app needs the modify-body-measurement scope for this.' : err.message,
+      });
+    }
+  },
+
+  'POST /api/routines': async (req, res, session) => {
+    if (!config.writeEnabled) {
+      return sendJson(res, 403, { error: 'Write access is disabled. Set HEVY_WRITE=1 and add the modify-routine scope.' });
+    }
+    const cached = getCached(session);
+    const body = await readBody(req);
+    const title = String(body.title ?? '').trim().slice(0, 80);
+    if (!title) return sendJson(res, 400, { error: 'title is required' });
+    const payload = {
+      title,
+      notes: String(body.notes ?? '').slice(0, 500),
+      exercises: (Array.isArray(body.exercises) ? body.exercises : []).slice(0, 30).map((exercise) => ({
+        exercise_template_id: String(exercise.templateId ?? exercise.exercise_template_id ?? ''),
+        rest_seconds: Number(exercise.restSeconds ?? 90),
+        notes: String(exercise.notes ?? '').slice(0, 300),
+        sets: (Array.isArray(exercise.sets) ? exercise.sets : []).slice(0, 10).map((set) => ({
+          type: set.type ?? 'normal',
+          weight_kg: Number(set.weightKg ?? set.weight_kg) || 0,
+          reps: Number(set.reps) || 8,
+        })),
+      })).filter((exercise) => exercise.exercise_template_id && exercise.sets.length),
+    };
+    if (!payload.exercises.length) return sendJson(res, 400, { error: 'At least one exercise with a Hevy template id is required' });
+    if (cached?.templates?.length) {
+      const known = new Set(cached.templates.map((template) => template.id));
+      const unknown = payload.exercises.filter((exercise) => !known.has(exercise.exercise_template_id));
+      if (unknown.length) {
+        return sendJson(res, 400, {
+          error: 'Unknown exercise template id(s)',
+          unknown: unknown.map((exercise) => exercise.exercise_template_id).slice(0, 8),
+        });
+      }
+    }
+    const client = makeClient(session);
+    try {
+      const result = await client.createRoutine({ routine: payload });
+      if (cached) {
+        setCached(session, { ...cached, routinesSyncedAt: null });
+        invalidateDerived(userKey(session));
+      }
+      sendJson(res, 200, { ok: true, routine: result ?? null });
+    } catch (err) {
+      sendJson(res, err.code === 'missing_scope' ? 403 : 502, {
+        error: err.code === 'missing_scope' ? 'The OAuth app needs the modify-routine scope for this.' : err.message,
+      });
+    }
+  },
+
+  'GET /api/taxonomy': (req, res, session) => {
+    const cached = getCached(session);
+    if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
+    const derived = getDerived(cached, userKey(session));
+    sendJson(res, 200, {
+      coverage: derived.ctx.taxonomy.coverage,
+      hasTemplateData: derived.ctx.taxonomy.hasTemplateData,
+      templates: (cached.templates ?? []).slice(0, 400),
+    });
   },
 };
+
+const HELP_ROUTES = [
+  ['GET', '/healthz', (req, res) => sendJson(res, 200, { ok: true, uptime: Math.round(process.uptime()) })],
+  [
+    'POST',
+    '/hevy-webhook',
+    async (req, res) => {
+      if (!config.webhookEnabled || !config.clientSecret) return sendJson(res, 404, { error: 'Webhook disabled' });
+      const raw = await readRawBody(req, 64 * 1024);
+      const expected = `sha256=${crypto.createHmac('sha256', config.clientSecret).update(raw).digest('hex')}`;
+      const received = String(req.headers['hevy-signature'] ?? '');
+      const valid =
+        received.length === expected.length && crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+      if (!valid) return sendJson(res, 401, { error: 'Invalid signature' });
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON' });
+      }
+      sendJson(res, 200, { ok: true });
+      process.nextTick(async () => {
+        try {
+          const { workoutId, userId } = payload ?? {};
+          if (!workoutId || !userId) return;
+          for (const sid of sessions.keys()) {
+            const session = sessions.get(sid);
+            if (session?.tokens?.user_id !== userId) continue;
+            const active = { sid, ...session };
+            const cached = getCached(active);
+            if (!cached) continue;
+            const client = makeClient(active);
+            const workout = await client.getWorkout(workoutId);
+            const workouts = [...(cached.workouts ?? []).filter((entry) => entry.id !== workoutId), workout].sort(
+              (a, b) => new Date(b.start_time) - new Date(a.start_time),
+            );
+            cache.set(userKey(active), {
+              ...cached,
+              workouts,
+              syncedAt: new Date().toISOString(),
+              lastEventSync: new Date().toISOString(),
+              syncMode: 'webhook',
+            });
+            invalidateDerived(userKey(active));
+            break;
+          }
+        } catch (err) {
+          console.error('webhook processing failed', err?.message ?? err);
+        }
+      });
+    },
+  ],
+];
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathName = url.pathname;
 
   try {
+    for (const [method, routePath, handler] of HELP_ROUTES) {
+      if (req.method === method && pathName === routePath) return await handler(req, res, url);
+    }
+
     if (pathName === '/auth/login') {
       if (isCrossSiteNavigation(req)) {
         res.writeHead(403, { 'Content-Type': 'text/plain', ...SECURITY_HEADERS });
@@ -735,10 +1281,7 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
       const stateOk =
-        session?.state &&
-        state &&
-        session.state.length === state.length &&
-        crypto.timingSafeEqual(Buffer.from(session.state), Buffer.from(state));
+        session?.state && state && session.state.length === state.length && crypto.timingSafeEqual(Buffer.from(session.state), Buffer.from(state));
       if (!stateOk) {
         res.writeHead(302, {
           Location: `/?auth_error=${encodeURIComponent('Invalid OAuth state — try logging in again')}`,
@@ -771,6 +1314,7 @@ const server = http.createServer(async (req, res) => {
         user_id: tokens.user_id,
         username: tokens.username,
         profile_pic: tokens.profile_pic ?? null,
+        weight_unit: tokens.weight_unit ?? null,
       };
       delete session.state;
       sessions.set(session.sid, session);
@@ -794,15 +1338,13 @@ const server = http.createServer(async (req, res) => {
 
     if (pathName.startsWith('/api/')) {
       if (!authed) return sendJson(res, 401, { error: 'Not logged in' });
-      if (pathName === '/api/analyze' && req.method === 'POST') {
-        return await handleAnalyze(req, res, session);
-      }
-      const handler = routes[`${req.method} ${pathName}`];
+      const key = `${req.method} ${pathName}`;
+      const handler = routes[key];
       if (handler) return await handler(req, res, session, url);
       return sendJson(res, 404, { error: 'Not found' });
     }
 
-    let filePath = pathName === '/' ? '/index.html' : pathName;
+    const filePath = pathName === '/' ? '/index.html' : pathName;
     const resolved = path.normalize(path.join(PUBLIC_DIR, filePath));
     if (!resolved.startsWith(PUBLIC_DIR)) {
       res.writeHead(403);
@@ -841,6 +1383,9 @@ server.listen(config.port, config.host, () => {
       `WARNING: binding to ${config.host} exposes Hevy Helper to the network. ` +
         'Only do this behind a TLS-terminating reverse proxy with authentication.',
     );
+  }
+  if (config.writeEnabled) {
+    console.warn('HEVY_WRITE is enabled: measurement and routine write endpoints are active (needs modify-* scopes).');
   }
   console.log(`Hevy Helper running at http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`);
 });

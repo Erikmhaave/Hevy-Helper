@@ -16,9 +16,9 @@
     <div class="login-card">
       <div class="logo">🏋️</div>
       <h1>Hevy Helper</h1>
-      <p class="tagline">Your Hevy stats, history and AI coaching — in one minimal dashboard.</p>
+      <p class="tagline">Your Hevy stats, balance, progress and AI coaching — in one minimal dashboard.</p>
       <a class="btn btn-primary btn-lg" href="/auth/login">Connect with Hevy</a>
-      <p class="fineprint">Uses Hevy OAuth (read-only scopes). Your credentials stay on Hevy's servers; tokens are stored encrypted on this device.</p>
+      <p class="fineprint">Uses Hevy OAuth (read-only scopes by default). Your credentials stay on Hevy's servers; tokens are stored encrypted on this device.</p>
     </div>
   </div>
 
@@ -29,6 +29,15 @@
       <div class="brand">🏋️ <span class="brand-text">Hevy Helper</span></div>
       <div class="topbar-right">
         <div class="sync-status" id="sync-status"></div>
+        <button class="btn btn-icon" id="unit-btn" title="Toggle weight units">kg</button>
+        <details class="menu">
+          <summary class="btn btn-icon" title="Export and reports">⇩</summary>
+          <div class="menu-body">
+            <a class="menu-item" href="/api/export.csv">Sets as CSV</a>
+            <a class="menu-item" href="/api/export.json">Everything as JSON</a>
+            <a class="menu-item" href="/api/report.html">Training report (HTML)</a>
+          </div>
+        </details>
         <button class="btn" id="sync-btn">⟳ Sync</button>
       </div>
     </header>
@@ -37,10 +46,13 @@
       <aside class="sidebar">
         <nav class="nav" aria-label="Main navigation">
           <button class="nav-item active" data-page="home"><span class="nav-icon">🏠</span>Home</button>
+          <button class="nav-item" data-page="today"><span class="nav-icon">🎯</span>Today</button>
           <button class="nav-item" data-page="history"><span class="nav-icon">🗓️</span>History</button>
           <button class="nav-item" data-page="exercises"><span class="nav-icon">🏋️</span>Exercises</button>
-          <button class="nav-item" data-page="measurements"><span class="nav-icon">⚖️</span>Measurements</button>
+          <button class="nav-item" data-page="balance"><span class="nav-icon">⚖️</span>Balance</button>
+          <button class="nav-item" data-page="measurements"><span class="nav-icon">📏</span>Measurements</button>
           <button class="nav-item" data-page="progress"><span class="nav-icon">📈</span>Progress</button>
+          <button class="nav-item" data-page="records"><span class="nav-icon">🏆</span>Records</button>
           <button class="nav-item" data-page="ai"><span class="nav-icon">✦</span>AI Coach</button>
         </nav>
         <div class="sidebar-foot">
@@ -57,14 +69,63 @@
         <section class="page" id="page-home">
           <section class="stat-grid" id="stat-grid"></section>
 
-          <section class="card">
-            <h2>Monthly volume</h2>
-            <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
+          <section class="card" id="compare-card">
+            <div class="card-header">
+              <h2>Last 4 weeks vs previous 4</h2>
+              <span class="fineprint" id="compare-window"></span>
+            </div>
+            <div id="compare-deltas" class="measurements measure-grid"></div>
+            <div id="compare-detail" class="compare-detail"></div>
           </section>
 
-          <section class="card">
-            <h2>Training by weekday</h2>
-            <div id="weekday-chart" class="chart"><div class="skeleton sk-180"></div></div>
+          <section class="grid-2">
+            <section class="card">
+              <h2>Monthly volume</h2>
+              <div id="volume-chart" class="chart"><div class="skeleton sk-180"></div></div>
+            </section>
+            <section class="card">
+              <h2>Weekly consistency</h2>
+              <div id="weeks-chart" class="chart"><div class="skeleton sk-180"></div></div>
+            </section>
+          </section>
+
+          <section class="grid-2">
+            <section class="card">
+              <div class="card-header">
+                <h2>Data quality</h2>
+                <span class="badge" id="quality-badge">—</span>
+              </div>
+              <div id="quality-card"><div class="skeleton sk-120"></div></div>
+            </section>
+            <section class="card">
+              <div class="card-header">
+                <h2>Goals</h2>
+                <button class="btn btn-ghost btn-small" id="goals-toggle">Edit</button>
+              </div>
+              <div id="goals-card"><div class="skeleton sk-120"></div></div>
+              <form id="goals-form" class="goals-form hidden">
+                <div class="form-grid">
+                  <label>Height (cm)<input class="input" type="number" id="goal-height" min="100" max="250" step="1" /></label>
+                  <label>Body weight goal (kg)<input class="input" type="number" id="goal-bodyweight" min="30" max="250" step="0.1" /></label>
+                  <label>Body fat goal (%)<input class="input" type="number" id="goal-bodyfat" min="3" max="60" step="0.1" /></label>
+                  <label>Target date<input class="input" type="date" id="goal-date" /></label>
+                  <label>Sessions / week<input class="input" type="number" id="goal-sessions" min="1" max="14" step="1" /></label>
+                  <label>Deload every (weeks)<input class="input" type="number" id="goal-deload" min="3" max="12" step="1" /></label>
+                </div>
+                <div class="lift-goals" id="lift-goals"></div>
+                <div class="lift-goal-add">
+                  <input class="input" id="lift-goal-exercise" placeholder="Exercise" list="exercise-options" />
+                  <input class="input input-narrow" id="lift-goal-target" type="number" min="1" max="500" step="0.5" placeholder="kg" />
+                  <input class="input input-narrow" id="lift-goal-date" type="date" />
+                  <button class="btn btn-ghost btn-small" type="button" id="lift-goal-add-btn">＋ Add</button>
+                </div>
+                <datalist id="exercise-options"></datalist>
+                <div class="form-actions">
+                  <button class="btn btn-primary btn-small" type="submit">Save goals</button>
+                  <span class="fineprint" id="goals-status"></span>
+                </div>
+              </form>
+            </section>
           </section>
 
           <section class="grid-2">
@@ -78,10 +139,36 @@
             <section class="card">
               <div class="card-header">
                 <h2>Recent PRs</h2>
-                <a class="card-link" href="#exercises">Browse exercises →</a>
+                <a class="card-link" href="#records">All records →</a>
               </div>
               <div id="records-list" class="recent-list"><div class="skeleton sk-120"></div></div>
             </section>
+          </section>
+        </section>
+
+        <section class="page hidden" id="page-today">
+          <section class="card">
+            <div class="card-header">
+              <h2>What to train today</h2>
+              <span class="fineprint" id="today-date"></span>
+            </div>
+            <div id="today-summary" class="today-summary"></div>
+            <div id="today-focus" class="measurements measure-grid"></div>
+            <p class="fineprint" id="today-rest"></p>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>Suggested session</h2>
+              <span class="fineprint">Targets come from your own progression state</span>
+            </div>
+            <div id="today-exercises" class="exercise-list"></div>
+          </section>
+
+          <section class="card">
+            <h2>Why this session</h2>
+            <ul id="today-rationale" class="rationale"></ul>
+            <div id="today-gaps" class="gap-list"></div>
           </section>
         </section>
 
@@ -98,27 +185,73 @@
                   <option value="bestE1rm">Sort: Best est. 1RM</option>
                   <option value="recent">Sort: Recently done</option>
                   <option value="trend">Sort: Fastest improving</option>
+                  <option value="stalled">Sort: Stalled first</option>
+                </select>
+                <select id="exercise-muscle" class="input input-narrow" aria-label="Filter muscle group">
+                  <option value="">All muscles</option>
                 </select>
               </div>
             </div>
-            <p class="fineprint">Click an exercise for full history, PRs and prognosis. <span class="plateau-flag">plateau</span> = no meaningful progress in the last 6 sessions.</p>
+            <p class="fineprint">Click an exercise for full history, PRs, progression target and a warm-up ramp. <span class="plateau-flag">plateau</span> = no meaningful progress recently.</p>
             <div id="exercise-browser" class="exercise-list"><div class="skeleton sk-200"></div></div>
+          </section>
+        </section>
+
+        <section class="page hidden" id="page-balance">
+          <section class="card">
+            <div class="card-header">
+              <h2>Muscle balance</h2>
+              <select id="balance-window" class="input input-narrow" aria-label="Balance window">
+                <option value="14">Last 14 days</option>
+                <option value="28" selected>Last 28 days</option>
+                <option value="56">Last 8 weeks</option>
+                <option value="84">Last 12 weeks</option>
+              </select>
+            </div>
+            <div id="balance-summary" class="measurements measure-grid"></div>
+            <div id="balance-table" class="balance-table"></div>
+            <p class="fineprint" id="balance-note"></p>
+          </section>
+
+          <section class="grid-2">
+            <section class="card">
+              <div class="card-header">
+                <h2>Detected split</h2>
+                <span class="badge" id="split-badge">—</span>
+              </div>
+              <div id="split-detail"></div>
+            </section>
+            <section class="card">
+              <h2>Imbalance flags</h2>
+              <ul id="balance-flags" class="rationale"></ul>
+            </section>
+          </section>
+
+          <section class="card">
+            <h2>Relative strength</h2>
+            <div id="relative-strength" class="measurements measure-grid"></div>
+            <p class="fineprint" id="relative-note"></p>
+            <div id="symmetry"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>Recovery gaps</h2>
+              <span class="fineprint">Muscles not trained recently</span>
+            </div>
+            <div id="balance-gaps" class="gap-list"></div>
           </section>
         </section>
 
         <section class="page hidden" id="page-history">
           <section class="card">
             <div class="card-header">
-              <h2>Top exercises</h2>
-              <a class="card-link" href="#exercises">Browse all →</a>
-            </div>
-            <div id="top-exercises" class="exercise-list exercise-grid"><div class="skeleton sk-120"></div></div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
               <h2>Workout history</h2>
-              <input type="search" id="search" class="input search-input" placeholder="Search title or exercise…" aria-label="Search workouts" />
+              <div class="ex-controls">
+                <input type="search" id="search" class="input search-input" placeholder="Search title or exercise…" aria-label="Search workouts" />
+                <input type="date" id="history-from" class="input input-narrow" aria-label="From date" />
+                <input type="date" id="history-to" class="input input-narrow" aria-label="To date" />
+              </div>
             </div>
             <div id="workout-list" class="workout-list"><div class="skeleton sk-200"></div></div>
             <div class="pager">
@@ -131,15 +264,29 @@
 
         <section class="page hidden" id="page-measurements">
           <section class="card">
-            <h2>Body measurements</h2>
-            <div id="measurements" class="measurements"></div>
-            <div id="weight-chart" class="chart"></div>
+            <div class="card-header">
+              <h2>Body composition</h2>
+              <span class="fineprint" id="composition-note"></span>
+            </div>
+            <div id="composition" class="measurements measure-grid"></div>
           </section>
 
           <section class="card">
-            <h2>Body weight progress</h2>
-            <div id="weight-progress" class="measurements measure-grid"></div>
-            <div id="weight-progress-chart" class="chart"></div>
+            <div class="card-header">
+              <h2>Body measurements</h2>
+              <span class="fineprint">Latest entry</span>
+            </div>
+            <div id="measurements" class="measurements"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>Trends</h2>
+              <select id="measure-field" class="input input-narrow" aria-label="Measurement field"></select>
+            </div>
+            <div id="weight-chart" class="chart"></div>
+            <div id="measure-field-stats" class="measurements measure-grid"></div>
+            <p class="fineprint">Body weight also shows the 28-day rolling trend, which is less sensitive to daily water swings than the all-time fit.</p>
           </section>
         </section>
 
@@ -154,12 +301,63 @@
             <p class="fineprint" id="load-interpretation"></p>
           </section>
 
+          <section class="grid-2">
+            <section class="card">
+              <div class="card-header">
+                <h2>Deload advisor</h2>
+                <span class="badge" id="deload-badge">—</span>
+              </div>
+              <div id="deload"></div>
+            </section>
+            <section class="card">
+              <div class="card-header">
+                <h2>Consistency &amp; breaks</h2>
+                <span class="fineprint" id="detraining-age"></span>
+              </div>
+              <div id="detraining"></div>
+            </section>
+          </section>
+
           <section class="card">
             <div class="card-header">
               <h2>Exercise progress (est. 1RM)</h2>
               <span class="fineprint">Click a card to expand its history graph</span>
             </div>
             <div id="exercise-progress" class="exercise-list"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>Period comparison</h2>
+              <select id="compare-days" class="input input-narrow" aria-label="Comparison window">
+                <option value="28" selected>28 vs 28 days</option>
+                <option value="56">8 vs 8 weeks</option>
+                <option value="84">12 vs 12 weeks</option>
+              </select>
+            </div>
+            <div id="progress-compare"></div>
+          </section>
+        </section>
+
+        <section class="page hidden" id="page-records">
+          <section class="card">
+            <div class="card-header">
+              <h2>All-time records</h2>
+              <span class="fineprint">Best weight, reps, est. 1RM and session volume per exercise</span>
+            </div>
+            <div id="records-table" class="balance-table"></div>
+          </section>
+          <section class="card">
+            <div class="card-header">
+              <h2>PR timeline</h2>
+              <select id="records-window" class="input input-narrow" aria-label="PR window">
+                <option value="0">All time</option>
+                <option value="30">Last 30 days</option>
+                <option value="90">Last 90 days</option>
+                <option value="365">Last year</option>
+              </select>
+            </div>
+            <div id="records-timeline" class="timeline"></div>
           </section>
         </section>
 
@@ -170,8 +368,8 @@
               <div class="ai-header-controls">
                 <button class="btn btn-ghost" id="new-chat-btn" title="Start a new conversation">＋ New chat</button>
                 <select id="mistral-model" class="input input-narrow" aria-label="Model">
-                  <option value="mistral-large-latest">Mistral Large 4 · mistral-large-latest</option>
-                  <option value="mistral-small-latest" selected>Mistral Small 4 · mistral-small-latest</option>
+                  <option value="mistral-large-latest">Mistral Large · mistral-large-latest</option>
+                  <option value="mistral-small-latest" selected>Mistral Small · mistral-small-latest</option>
                   <option value="deepseek-v4-1-flash-1017">DeepSeek V4.1 Flash · deepseek-v4-1-flash-1017</option>
                   <option value="zai-glm-5-4">Z.ai GLM 5.4 · zai-glm-5-4</option>
                 </select>
@@ -183,7 +381,10 @@
                 <input type="password" id="mistral-key" class="input" placeholder="Mistral API key" autocomplete="off" />
                 <button class="btn btn-ghost" id="test-key-btn" type="button">Test</button>
               </div>
-              <p class="fineprint">Your Mistral API key is sent only with each chat request and is never stored by this app (kept in your browser's localStorage).</p>
+              <label class="fineprint checkbox-row">
+                <input type="checkbox" id="key-in-session" /> Keep the key in this server session (encrypted, never logged) instead of localStorage
+              </label>
+              <p class="fineprint">The key is sent only with each chat request.</p>
               <p class="fineprint" id="key-status"></p>
             </details>
             <details class="ai-key-details" id="ai-inspector">
@@ -201,11 +402,11 @@
           </section>
         </section>
 
-        <footer class="footer-note">Hevy Helper · local-first · read-only Hevy OAuth · data cached on this device</footer>
+        <footer class="footer-note">Hevy Helper · local-first · Hevy OAuth · data cached on this device</footer>
       </main>
     </div>
   </div>
 
-  <script src="/src/js/app.js"></script>
+  <script type="module" src="/src/js/main.js"></script>
 </body>
 </html>

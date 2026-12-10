@@ -54,6 +54,15 @@ export function refreshTokens(refreshToken, clientId, clientSecret) {
   return postToken({ grant_type: 'refresh_token', refresh_token: refreshToken }, clientId, clientSecret);
 }
 
+export class ScopeError extends Error {
+  constructor(scope, pathname) {
+    super(`Missing Hevy scope for ${pathname} (needs ${scope})`);
+    this.name = 'ScopeError';
+    this.scope = scope;
+    this.code = 'missing_scope';
+  }
+}
+
 export class HevyClient {
   constructor(getTokens, saveTokens, clientId, clientSecret, onAuthFailure) {
     this.getTokens = getTokens;
@@ -100,7 +109,7 @@ export class HevyClient {
     return this.#refresh();
   }
 
-  async request(pathname, { method = 'GET', query, body, retry = 0 } = {}) {
+  async request(pathname, { method = 'GET', query, body, retry = 0, scope = null } = {}) {
     const token = await this.#accessToken();
     const url = new URL(API_BASE + pathname);
     if (query) {
@@ -123,15 +132,18 @@ export class HevyClient {
       }
       const jitter = 5_000 + Math.floor(Math.random() * 10_000);
       await sleep(RATE_LIMIT_WINDOW_MS + jitter);
-      return this.request(pathname, { method, query, body, retry: retry + 1 });
+      return this.request(pathname, { method, query, body, retry: retry + 1, scope });
     }
     if (res.status === 401 && retry < 2) {
       await this.#refresh();
-      return this.request(pathname, { method, query, body, retry: retry + 1 });
+      return this.request(pathname, { method, query, body, retry: retry + 1, scope });
     }
     if (res.status >= 500 && retry < 2) {
       await sleep(2000 * (retry + 1));
-      return this.request(pathname, { method, query, body, retry: retry + 1 });
+      return this.request(pathname, { method, query, body, retry: retry + 1, scope });
+    }
+    if (res.status === 403 && scope) {
+      throw new ScopeError(scope, pathname);
     }
     if (!res.ok) {
       throw new Error(`Hevy API request to ${pathname} failed (HTTP ${res.status})`);
@@ -204,6 +216,50 @@ export class HevyClient {
   }
 
   getExerciseHistory(exerciseTemplateId) {
-    return this.request(`/exercise_history/${exerciseTemplateId}`);
+    return this.request(`/exercise_history/${exerciseTemplateId}`, { scope: 'read-workout' });
+  }
+
+  async getPaged(pathname, key, { pageSize = 10, scope = null } = {}) {
+    const first = await this.request(pathname, { query: { page: 1, pageSize }, scope });
+    const pageCount = Math.min(60, first?.page_count ?? 1);
+    const items = [...(first?.[key] ?? [])];
+    let next = 2;
+    const worker = async () => {
+      while (next <= pageCount) {
+        const page = next++;
+        const res = await this.request(pathname, { query: { page, pageSize }, scope });
+        items.push(...(res?.[key] ?? []));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, Math.max(1, pageCount - 1)) }, worker));
+    return items;
+  }
+
+  getExerciseTemplates({ pageSize = 10 } = {}) {
+    return this.getPaged('/exercise_templates', 'exercise_templates', { pageSize, scope: 'read-exercise' });
+  }
+
+  getRoutines({ pageSize = 10 } = {}) {
+    return this.getPaged('/routines', 'routines', { pageSize, scope: 'read-routine' });
+  }
+
+  getRoutineFolders({ pageSize = 10 } = {}) {
+    return this.getPaged('/routine_folders', 'routine_folders', { pageSize, scope: 'read-routine' });
+  }
+
+  getBodyMeasurement(date) {
+    return this.request(`/body_measurements/${encodeURIComponent(date)}`, { scope: 'read-body-measurement' });
+  }
+
+  createBodyMeasurement(measurement) {
+    return this.request('/body_measurements', { method: 'POST', body: measurement, scope: 'modify-body-measurement' });
+  }
+
+  createRoutine(routine) {
+    return this.request('/routines', { method: 'POST', body: routine, scope: 'modify-routine' });
+  }
+
+  createWorkout(workout) {
+    return this.request('/workouts', { method: 'POST', body: workout, scope: 'modify-workout' });
   }
 }

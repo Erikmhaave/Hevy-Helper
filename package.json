@@ -4,6 +4,8 @@
   "private": true,
   "description": "Minimal, secure web dashboard for your Hevy account (OAuth login) with Mistral AI analysis.",
   "scripts": {
-    "start": "npm --prefix apps/web start"
+    "start": "npm --prefix apps/web start",
+    "test": "npm --prefix apps/web test",
+    "check": "npm --prefix apps/web run check"
   }
 }

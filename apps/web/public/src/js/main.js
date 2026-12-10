@@ -1,0 +1,289 @@
+import { $, api, emptyOverview, fmtDateTime, setUnit, showLogin, showToast, state } from './core.js';
+import { applyBootstrap, fillGoalForm, loadHome, loadRecords, renderGoals, renderLiftGoalRows, renderStats, setSyncStatus } from './home.js';
+import { loadExerciseBrowser, renderExerciseCards } from './exercises.js';
+import { loadWorkouts } from './history.js';
+import { loadToday } from './today.js';
+import { loadBalance } from './balance.js';
+import { loadMeasurements, renderFieldStats, renderMeasurementChart } from './measurements.js';
+import { loadProgress, renderProgressCompare } from './progress.js';
+import { loadAiPreview, newChat, renderChatHistory, sendChat, testKey } from './ai.js';
+
+const PAGES = ['home', 'today', 'history', 'exercises', 'balance', 'measurements', 'progress', 'records', 'ai'];
+
+const PAGE_LOADERS = {
+  home: loadHome,
+  today: loadToday,
+  history: loadWorkouts,
+  exercises: loadExerciseBrowser,
+  balance: loadBalance,
+  measurements: loadMeasurements,
+  progress: loadProgress,
+  records: loadRecords,
+  ai: loadAiPreview,
+};
+
+export function showPage(name) {
+  if (!PAGES.includes(name)) name = 'home';
+  document.querySelectorAll('.nav-item').forEach((button) => {
+    const active = button.dataset.page === name;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.page').forEach((page) => page.classList.toggle('hidden', page.id !== `page-${name}`));
+  PAGE_LOADERS[name]?.();
+  if (location.hash !== `#${name}`) history.pushState(null, '', `#${name}`);
+}
+
+async function sync() {
+  const button = $('sync-btn');
+  button.disabled = true;
+  button.textContent = '⟳ Syncing…';
+  try {
+    const data = await api('/api/sync', { method: 'POST' });
+    setSyncStatus(data.syncStatus);
+    renderStats(data.overview);
+    state.exList = null;
+    state.measurements = null;
+    showToast(`Synced ${data.workouts} workouts, ${data.templates ?? 0} templates, ${data.routines ?? 0} routines`, 'success');
+    showPage(location.hash.replace('#', '') || 'home');
+  } catch (err) {
+    showToast(`Sync failed: ${err.message}`, 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = '⟳ Sync';
+  }
+}
+
+async function saveGoals(event) {
+  event.preventDefault();
+  const payload = {
+    heightCm: $('goal-height').value ? Number($('goal-height').value) : null,
+    bodyweightGoalKg: $('goal-bodyweight').value ? Number($('goal-bodyweight').value) : null,
+    bodyFatGoalPct: $('goal-bodyfat').value ? Number($('goal-bodyfat').value) : null,
+    targetDate: $('goal-date').value || null,
+    weeklySessionTarget: $('goal-sessions').value ? Number($('goal-sessions').value) : 3,
+    deloadEveryWeeks: $('goal-deload').value ? Number($('goal-deload').value) : 6,
+    liftGoals: state.goals?.goals?.liftGoals ?? [],
+  };
+  $('goals-status').textContent = 'Saving…';
+  try {
+    const result = await api('/api/goals', { method: 'PUT', body: JSON.stringify(payload) });
+    renderGoals(result);
+    $('goals-status').textContent = 'Saved';
+    showToast('Goals saved — projections and the coach now use them.', 'success');
+  } catch (err) {
+    $('goals-status').textContent = `Failed: ${err.message}`;
+  }
+}
+
+function initInteractiveBackground() {
+  const glow = $('bg-glow');
+  const grid = document.querySelector('.bg-grid');
+  const finePointer = window.matchMedia?.('(pointer: fine)').matches;
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const tracking = !!glow && finePointer && !reducedMotion;
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      if (tracking) {
+        glow.classList.add('is-active');
+        glow.style.setProperty('--gx', `${Math.round(event.clientX)}px`);
+        glow.style.setProperty('--gy', `${Math.round(event.clientY)}px`);
+        if (grid) {
+          const nx = event.clientX / window.innerWidth - 0.5;
+          const ny = event.clientY / window.innerHeight - 0.5;
+          grid.style.setProperty('--gpx', `${(-nx * 18).toFixed(1)}px`);
+          grid.style.setProperty('--gpy', `${(-ny * 18).toFixed(1)}px`);
+        }
+      }
+      const card = event.target?.closest?.('.card');
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty('--mx', `${event.clientX - rect.left}px`);
+      card.style.setProperty('--my', `${event.clientY - rect.top}px`);
+    },
+    { passive: true },
+  );
+}
+
+function bindEvents() {
+  $('unit-btn').addEventListener('click', () => setUnit(state.unit === 'kg' ? 'lb' : 'kg'));
+  window.addEventListener('hh:unit-change', () => showPage(location.hash.replace('#', '') || 'home'));
+
+  document.querySelectorAll('.nav-item').forEach((button) => button.addEventListener('click', () => showPage(button.dataset.page)));
+  window.addEventListener('hashchange', () => showPage(location.hash.replace('#', '')));
+
+  $('sync-btn').addEventListener('click', sync);
+
+  $('goals-toggle').addEventListener('click', async () => {
+    const form = $('goals-form');
+    form.classList.remove('hidden');
+    if (!state.goals) {
+      try {
+        renderGoals(await api('/api/goals'));
+      } catch {}
+    }
+    fillGoalForm(state.goals);
+    $('goal-height').focus();
+  });
+  $('goals-form').addEventListener('submit', saveGoals);
+  $('lift-goal-add-btn').addEventListener('click', () => {
+    const exercise = $('lift-goal-exercise').value.trim();
+    const target = Number($('lift-goal-target').value);
+    if (!exercise || !target) return;
+    const rows = [...(state.goals?.goals?.liftGoals ?? []), { exercise, targetKg: target, targetDate: $('lift-goal-date').value || null }];
+    state.goals = state.goals ?? { goals: {} };
+    state.goals.goals = { ...(state.goals.goals ?? {}), liftGoals: rows };
+    renderLiftGoalRows(rows);
+    $('lift-goal-exercise').value = '';
+    $('lift-goal-target').value = '';
+    $('lift-goal-date').value = '';
+  });
+
+  let exerciseTimer;
+  $('exercise-search').addEventListener('input', (event) => {
+    clearTimeout(exerciseTimer);
+    exerciseTimer = setTimeout(() => {
+      state.exQuery = event.target.value;
+      renderExerciseCards();
+    }, 180);
+  });
+  $('exercise-sort').addEventListener('change', (event) => {
+    state.exSort = event.target.value;
+    renderExerciseCards();
+  });
+  $('exercise-muscle').addEventListener('change', (event) => {
+    state.exMuscle = event.target.value;
+    renderExerciseCards();
+  });
+  $('balance-window').addEventListener('change', (event) => {
+    state.balanceDays = Number(event.target.value);
+    loadBalance();
+  });
+  $('measure-field').addEventListener('change', async (event) => {
+    state.measureField = event.target.value;
+    try {
+      const progress = await api('/api/progress');
+      renderMeasurementChart(progress);
+      renderFieldStats();
+    } catch {}
+  });
+  $('compare-days').addEventListener('change', async (event) => {
+    state.compareDays = Number(event.target.value);
+    try {
+      renderProgressCompare(await api(`/api/compare?days=${state.compareDays}`));
+    } catch {}
+  });
+  $('records-window').addEventListener('change', (event) => {
+    state.recordsDays = Number(event.target.value);
+    loadRecords();
+  });
+  $('analyze-btn').addEventListener('click', sendChat);
+  $('test-key-btn').addEventListener('click', testKey);
+  $('new-chat-btn').addEventListener('click', newChat);
+  $('ai-prompt').addEventListener('keydown', (event) => {
+    const finePointer = window.matchMedia?.('(pointer: fine)').matches;
+    if (event.key === 'Enter' && !event.shiftKey && finePointer) {
+      event.preventDefault();
+      sendChat();
+    }
+  });
+  $('prev-page').addEventListener('click', () => {
+    state.page -= 1;
+    loadWorkouts();
+  });
+  $('next-page').addEventListener('click', () => {
+    state.page += 1;
+    loadWorkouts();
+  });
+  let searchTimer;
+  $('search').addEventListener('input', (event) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.query = event.target.value;
+      state.page = 1;
+      loadWorkouts();
+    }, 280);
+  });
+  $('history-from').addEventListener('change', (event) => {
+    state.from = event.target.value;
+    state.page = 1;
+    loadWorkouts();
+  });
+  $('history-to').addEventListener('change', (event) => {
+    state.to = event.target.value;
+    state.page = 1;
+    loadWorkouts();
+  });
+}
+
+async function init() {
+  const authError = new URLSearchParams(location.search).get('auth_error');
+  if (authError) {
+    showToast(authError, 'error');
+    history.replaceState(null, '', '/');
+  }
+  $('unit-btn').textContent = state.unit;
+  $('mistral-key').value = localStorage.getItem('hh_mistral_key') || '';
+  const modelSelect = $('mistral-model');
+  const savedModel = localStorage.getItem('hh_mistral_model');
+  if (savedModel) {
+    if (![...modelSelect.options].some((option) => option.value === savedModel)) {
+      const option = document.createElement('option');
+      option.value = savedModel;
+      option.textContent = savedModel;
+      modelSelect.appendChild(option);
+    }
+    modelSelect.value = savedModel;
+  }
+  modelSelect.addEventListener('change', () => localStorage.setItem('hh_mistral_model', modelSelect.value));
+  $('key-in-session').addEventListener('change', () => {
+    if (!$('key-in-session').checked) localStorage.setItem('hh_mistral_key', $('mistral-key').value.trim());
+  });
+
+  bindEvents();
+
+  let me;
+  try {
+    me = await api('/api/me');
+  } catch {
+    showLogin();
+    return;
+  }
+  $('username').textContent = me.username || 'Hevy user';
+  if (me.profilePic && /^https:\/\//.test(me.profilePic)) {
+    $('avatar').src = me.profilePic;
+    $('avatar').classList.remove('hidden');
+    $('avatar-fallback').classList.add('hidden');
+  }
+  if (me.features) {
+    $('key-in-session').checked = !!me.features.keyInSession;
+    if (me.features.units === 'lb' && !localStorage.getItem('hh_unit')) setUnit('lb');
+    if (!me.features.writeEnabled) {
+      const note = $('composition-note');
+      if (note) note.title = 'Set HEVY_WRITE=1 to log measurements from here instead of the Hevy app.';
+    }
+  }
+  if (me.syncStatus) setSyncStatus(me.syncStatus);
+  $('app').classList.remove('hidden');
+  $('login-view').classList.add('hidden');
+
+  showPage(location.hash.replace('#', '') || 'home');
+  try {
+    const data = await api('/api/bootstrap?auto=1');
+    if (data.ready) applyBootstrap(data);
+    else {
+      renderStats(emptyOverview());
+      showToast(data.syncError ? `Sync failed: ${data.syncError}` : 'Press Sync to load your Hevy data', 'info');
+    }
+  } catch (err) {
+    renderStats(emptyOverview());
+    showToast(`Could not load dashboard: ${err.message}`, 'error');
+  }
+  loadExerciseBrowser().catch(() => {});
+  loadAiPreview().catch(() => {});
+}
+
+initInteractiveBackground();
+init();

@@ -1,0 +1,128 @@
+import { escapeHtml, emptyState, fmtCompact, fmtNum, toDisplay } from './core.js';
+
+export const SVG = {
+  grid: 'rgba(255,255,255,0.06)',
+  axis: '#626b7d',
+  label: '#98a1b3',
+  accent: '#7c9bff',
+  green: '#4ade80',
+  amber: '#fbbf24',
+  red: '#f87171',
+};
+
+export function svgGrid({ W, PL, PR, PT, ih, label, xOffset = 8 }) {
+  return [0, 0.5, 1]
+    .map((tick) => {
+      const y = PT + ih - tick * ih;
+      return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="${SVG.grid}" stroke-width="1"/>
+        <text x="${PL - xOffset}" y="${(y + 3).toFixed(1)}" font-size="11.5" fill="${SVG.axis}" text-anchor="end">${label(tick)}</text>`;
+    })
+    .join('');
+}
+
+export function axisTitles({ PL, PT, iw, ih, H, yLabel, xLabel }) {
+  return `<text x="14" y="${(PT + ih / 2).toFixed(1)}" font-size="11" fill="${SVG.axis}" text-anchor="middle" transform="rotate(-90 14 ${(PT + ih / 2).toFixed(1)})">${escapeHtml(yLabel)}</text>
+    <text x="${(PL + iw / 2).toFixed(1)}" y="${H - 3}" font-size="11" fill="${SVG.axis}" text-anchor="middle">${escapeHtml(xLabel)}</text>`;
+}
+
+export function renderLineChart(el, points, { color = SVG.accent, yLabel = '', xLabel = 'Date', format = (value) => fmtNum(value), projection = null } = {}) {
+  if (!el) return;
+  const data = (points ?? []).filter((point) => Number.isFinite(Number(point.value)));
+  if (data.length < 2) {
+    el.innerHTML = emptyState('Not enough points yet.');
+    return;
+  }
+  const W = 720;
+  const H = 210;
+  const PL = 54;
+  const PR = 14;
+  const PT = 14;
+  const PB = 30;
+  const iw = W - PL - PR;
+  const ih = H - PT - PB;
+  const values = data.map((point) => Number(point.value));
+  if (projection != null) values.push(Number(projection));
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const pad = Math.max(0.5, (max - min) * 0.1);
+  const low = min - pad;
+  const high = max + pad;
+  const slots = data.length - 1 + (projection != null ? 4 : 0);
+  const sx = (index) => PL + (index / Math.max(1, slots)) * iw;
+  const sy = (value) => PT + ih - ((value - low) / (high - low)) * ih;
+  const line = data.map((point, index) => `${sx(index).toFixed(1)},${sy(Number(point.value)).toFixed(1)}`).join(' ');
+  const dots = data
+    .map(
+      (point, index) =>
+        `<circle class="chart-dot" cx="${sx(index).toFixed(1)}" cy="${sy(Number(point.value)).toFixed(1)}" r="3.5" fill="${color}"><title>${escapeHtml(point.date ?? '')}: ${escapeHtml(format(Number(point.value)))}</title></circle>`,
+    )
+    .join('');
+  const projectionLine =
+    projection != null
+      ? `<line x1="${sx(data.length - 1).toFixed(1)}" y1="${sy(Number(data[data.length - 1].value)).toFixed(1)}" x2="${sx(data.length - 1 + 4).toFixed(1)}" y2="${sy(Number(projection)).toFixed(1)}" stroke="${SVG.amber}" stroke-width="2" stroke-dasharray="5 4"/>`
+      : '';
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    ${svgGrid({ W, PL, PR, PT, ih, label: (tick) => format(low + tick * (high - low)) })}
+    <polyline points="${line}" fill="none" stroke="${color}" stroke-width="2"/>
+    ${projectionLine}
+    ${dots}
+    <text x="${PL}" y="${H - 16}" font-size="10" fill="${SVG.label}">${escapeHtml(data[0].date ?? '')}</text>
+    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="${SVG.label}" text-anchor="end">${escapeHtml(data[data.length - 1].date ?? '')}</text>
+    ${axisTitles({ PL, PT, iw, ih, H, yLabel, xLabel })}
+  </svg>`;
+}
+
+export function renderBarChart(el, items, { valueKey = 'value', labelKey = 'label', color = SVG.accent, format = (value) => fmtCompact(value), xLabel = 'Week' } = {}) {
+  if (!el) return;
+  if (!items?.length) {
+    el.innerHTML = emptyState('No data yet.');
+    return;
+  }
+  const W = 720;
+  const H = 200;
+  const PL = 54;
+  const PR = 14;
+  const PT = 14;
+  const PB = 34;
+  const iw = W - PL - PR;
+  const ih = H - PT - PB;
+  const max = Math.max(...items.map((item) => Number(item[valueKey]) || 0), 1);
+  const slot = iw / items.length;
+  const bars = items
+    .map((item, index) => {
+      const value = Number(item[valueKey]) || 0;
+      const height = (value / max) * ih;
+      const x = PL + index * slot + slot * 0.15;
+      const y = PT + ih - height;
+      const width = slot * 0.7;
+      return `<rect class="chart-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1, width).toFixed(1)}" height="${Math.max(0, height).toFixed(1)}" rx="3" fill="${color}" opacity="0.85"><title>${escapeHtml(item[labelKey] ?? '')}: ${escapeHtml(format(value))}</title></rect>
+        <text x="${(x + width / 2).toFixed(1)}" y="${H - 18}" font-size="9.5" fill="${SVG.label}" text-anchor="middle">${escapeHtml(item[labelKey] ?? '')}</text>`;
+    })
+    .join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${svgGrid({ W, PL, PR, PT, ih, label: (tick) => format(tick * max) })}${bars}<text x="${W / 2}" y="${H - 3}" font-size="11" fill="${SVG.axis}" text-anchor="middle">${escapeHtml(xLabel)}</text></svg>`;
+}
+
+export function volumeChart(el, months) {
+  if (!months?.length) {
+    el.innerHTML = emptyState('Sync to load monthly volume.');
+    return;
+  }
+  renderBarChart(
+    el,
+    months.slice(-12).map((month) => ({ label: month.month.slice(5), value: month.volumeKg })),
+    { format: (value) => fmtCompact(toDisplay(value)), color: SVG.accent, xLabel: 'Month' },
+  );
+}
+
+export function weekdayChart(el, weekdays) {
+  if (!el) return;
+  if (!weekdays?.length) {
+    el.innerHTML = emptyState('No weekday data yet.');
+    return;
+  }
+  renderBarChart(
+    el,
+    weekdays.map((day) => ({ label: day.label, value: day.count })),
+    { format: (value) => `${Math.round(value)}`, color: SVG.green, xLabel: 'Weekday' },
+  );
+}

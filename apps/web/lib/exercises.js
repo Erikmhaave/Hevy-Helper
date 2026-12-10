@@ -1,248 +1,409 @@
-import { estimate1rm, linearRegression } from './progress.js';
+import { dayKey, round1, round2, todayKey, addDays, daysBetween, sortByDateAsc } from './util.js';
+import { exerciseKeyOf } from './context.js';
+import { warmupRamp, MAX_1RM_REPS } from './strength.js';
+import { linearRegression } from './progress.js';
 
-const WORKING_SET_TYPES = new Set(['normal', 'dropset', 'failure']);
-const PROJECTION_WEEKS = [4, 8, 12];
 const PLATEAU_WINDOW = 6;
+const VOLUME_PLATEAU_WINDOW = 4;
+const TARGET_REP_BAND = { low: 8, high: 12 };
+const MIN_WEIGHT_INCREMENT_KG = 2.5;
+const DELOAD_AFTER_FAILED_SESSIONS = 3;
+const DELOAD_FACTOR = 0.9;
 
-function timeX(iso) {
-  return -((Date.now() - new Date(iso).getTime()) / 86_400_000);
-}
-
-function round1(n) {
-  return Math.round(n * 10) / 10;
-}
-
-export function exerciseKey(ex) {
-  return ex.exercise_template_id ? `id:${ex.exercise_template_id}` : `title:${ex.title}`;
-}
-
-function emptyAgg(ex, key) {
-  return {
-    key,
-    title: ex.title,
-    templateId: ex.exercise_template_id ?? null,
-    sessionMap: new Map(),
-    bestWeightKg: 0,
-    bestReps: 0,
-    bestE1rmKg: 0,
-    bestSet: null,
-    firstDone: null,
-    lastDone: null,
-    prs: [],
-  };
-}
-
-function sessionStatsFor(ex, sets, date) {
-  let volume = 0;
-  let sets_ = 0;
-  let reps = 0;
-  let rpeSum = 0;
-  let rpeCount = 0;
-  let topSet = null;
-  let sessionE1rm = 0;
-  let heaviest = 0;
-  let topRepsSet = 0;
-  for (const set of sets) {
-    if (!WORKING_SET_TYPES.has(set.type)) continue;
-    const weight = Number(set.weight_kg) || 0;
-    const r = Number(set.reps) || 0;
-    sets_ += 1;
-    reps += r;
-    volume += weight * r;
-    if (weight > heaviest) heaviest = weight;
-    const rpe = Number(set.rpe);
-    if (Number.isFinite(rpe) && rpe > 0) {
-      rpeSum += rpe;
-      rpeCount += 1;
-    }
-    const e1rm = estimate1rm(weight, r);
-    if (e1rm != null && e1rm > sessionE1rm) {
-      sessionE1rm = e1rm;
-      topSet = { weightKg: weight, reps: r, rpe: rpe > 0 ? rpe : null };
-    }
-    if (!topRepsSet || r > topRepsSet) topRepsSet = r;
-  }
-  return {
-    date,
-    title: ex.title,
-    volumeKg: Math.round(volume),
-    sets: sets_,
-    reps,
-    avgRpe: rpeCount ? round1(rpeSum / rpeCount) : null,
-    topSet,
-    topReps: topRepsSet,
-    e1rmKg: round1(sessionE1rm),
-    heaviestKg: round1(heaviest),
-  };
-}
-
-function buildIndex(workouts) {
-  const sorted = [...workouts].sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
+export function buildExerciseIndex(ctx) {
+  if (ctx._exerciseIndex) return ctx._exerciseIndex;
   const index = new Map();
-  for (const w of sorted) {
-    for (const ex of w.exercises ?? []) {
-      const key = exerciseKey(ex);
-      if (!ex.title && !ex.exercise_template_id) continue;
-      const agg = index.get(key) ?? emptyAgg(ex, key);
-      const date = w.start_time?.slice(0, 10) ?? null;
-      if (!date) continue;
-      const stats = sessionStatsFor(ex, ex.sets ?? [], date);
-      agg.sessionMap.set(w.id + '|' + date, { workoutId: w.id, workoutTitle: w.title, ...stats });
-      if (!agg.firstDone || date < agg.firstDone) agg.firstDone = date;
-      if (!agg.lastDone || date > agg.lastDone) agg.lastDone = date;
-      for (const set of ex.sets ?? []) {
-        if (!WORKING_SET_TYPES.has(set.type)) continue;
-        const weight = Number(set.weight_kg) || 0;
-        const r = Number(set.reps) || 0;
-        if (weight > agg.bestWeightKg) {
-          agg.bestWeightKg = weight;
-          agg.prs.push({ date, type: 'weight', value: round1(weight), reps: r });
-        }
-        if (weight > 0 && r > agg.bestReps) {
-          agg.bestReps = r;
-          agg.prs.push({ date, type: 'reps', value: r, weightKg: round1(weight) });
-        }
-        const e1rm = estimate1rm(weight, r);
-        if (e1rm != null && e1rm > agg.bestE1rmKg) {
-          agg.bestE1rmKg = e1rm;
-          agg.prs.push({ date, type: 'e1rm', value: round1(e1rm), weightKg: round1(weight), reps: r });
-        }
-        if (e1rm != null && (!agg.bestSet || weight > agg.bestSet.weightKg)) {
-          agg.bestSet = { weightKg: round1(weight), reps: r };
-        }
+  const chronological = sortByDateAsc(ctx.workouts);
+
+  for (const workout of chronological) {
+    const day = dayKey(workout.start_time);
+    if (!day) continue;
+    for (const exercise of workout.exercises ?? []) {
+      const key = exerciseKeyOf(exercise);
+      const stats = ctx.exerciseTotals(workout, exercise);
+      const entry = index.get(key) ?? {
+        key,
+        title: stats.title,
+        templateId: stats.templateId,
+        kind: stats.kind,
+        muscles: stats.muscles,
+        sessions: [],
+        bestWeightKg: 0,
+        bestReps: 0,
+        bestE1rmKg: 0,
+        bestSet: null,
+        bestVolumeKg: 0,
+        firstDone: null,
+        lastDone: null,
+        prs: [],
+      };
+      const session = {
+        date: day,
+        workoutId: workout.id,
+        workoutTitle: workout.title ?? null,
+        volumeKg: stats.volumeKg,
+        sets: stats.sets,
+        effectiveSets: stats.effectiveSets,
+        reps: stats.reps,
+        avgRpe: stats.avgRpe,
+        topSet: stats.topSet,
+        topReps: stats.topReps,
+        e1rmKg: stats.e1rmKg,
+        heaviestKg: stats.heaviestKg,
+        kind: stats.kind,
+        isPr: false,
+        prKinds: [],
+      };
+      const pushPr = (kind, value, extra = {}) => {
+        entry.prs.push({ date: day, kind, value: round1(value), workoutId: workout.id, ...extra });
+        session.prKinds.push(kind);
+      };
+      if (stats.heaviestKg > entry.bestWeightKg) {
+        const previous = entry.bestWeightKg;
+        entry.bestWeightKg = stats.heaviestKg;
+        pushPr('weight', stats.heaviestKg, { previous, reps: stats.topSet?.reps ?? null });
       }
-      index.set(key, agg);
+      if (stats.topReps > entry.bestReps && stats.heaviestKg > 0) {
+        entry.bestReps = stats.topReps;
+        pushPr('reps', stats.topReps, { weightKg: stats.heaviestKg });
+      }
+      if (stats.e1rmKg > entry.bestE1rmKg) {
+        const previous = entry.bestE1rmKg;
+        entry.bestE1rmKg = stats.e1rmKg;
+        pushPr('e1rm', stats.e1rmKg, { weightKg: stats.topSet?.weightKg ?? null, reps: stats.topSet?.reps ?? null, previous });
+        entry.bestSet = stats.topSet;
+      }
+      if (stats.volumeKg > entry.bestVolumeKg && stats.sets > 0) {
+        const previous = entry.bestVolumeKg;
+        entry.bestVolumeKg = stats.volumeKg;
+        if (previous > 0) pushPr('sessionVolume', stats.volumeKg, { previous });
+      }
+      if (session.prKinds.length) session.isPr = true;
+      entry.sessions.push(session);
+      if (!entry.firstDone || day < entry.firstDone) entry.firstDone = day;
+      if (!entry.lastDone || day > entry.lastDone) entry.lastDone = day;
+      index.set(key, entry);
     }
   }
+
+  ctx._exerciseIndex = index;
   return index;
 }
 
-function finalizeSessions(agg) {
-  const sessions = [...agg.sessionMap.values()].sort((a, b) => a.date.localeCompare(b.date));
-  const seenBestE1rm = [];
-  let best = 0;
-  for (const s of sessions) {
-    if (s.e1rmKg > best) {
-      best = s.e1rmKg;
-      s.isPr = true;
-    } else {
-      s.isPr = false;
-    }
-    seenBestE1rm.push(best);
-  }
-  return { sessions, e1rmBestSeries: seenBestE1rm };
+function timeX(day) {
+  return -Math.abs(daysBetween(day, todayKey()));
 }
 
 function trendFor(sessions, field) {
   const points = sessions
-    .filter((s) => s[field] > 0)
-    .map((s) => ({ x: timeX(s.date + 'T00:00:00Z'), y: s[field] }));
+    .filter((session) => session[field] > 0)
+    .map((session) => ({ x: timeX(session.date), y: session[field] }));
   if (points.length < 3) return null;
   const reg = linearRegression(points);
+  return { slopePerWeek: round1(reg.slope * 7), r2: Math.round(reg.r2 * 1000) / 1000, n: points.length };
+}
+
+function detectE1rmPlateau(sessions) {
+  const recent = sessions.filter((session) => session.e1rmKg > 0).slice(-PLATEAU_WINDOW);
+  if (recent.length < PLATEAU_WINDOW) return null;
+  const points = recent.map((session) => ({ x: timeX(session.date), y: session.e1rmKg }));
+  const reg = linearRegression(points);
+  const slopePerWeek = reg.slope * 7;
+  if (!(slopePerWeek <= 0.05 && reg.r2 > 0.3)) return null;
+  const best = Math.max(...recent.map((session) => session.e1rmKg));
+  const latest = recent[recent.length - 1].e1rmKg;
   return {
-    slopePerWeek: round1(reg.slope * 7),
+    kind: 'e1rm',
+    slopePerWeek: round1(slopePerWeek),
     r2: Math.round(reg.r2 * 1000) / 1000,
-    n: points.length,
+    bestE1rmKg: best,
+    latestE1rmKg: round1(latest),
+    sessions: recent.length,
   };
 }
 
-function detectPlateau(sessions) {
-  const recent = sessions.filter((s) => s.e1rmKg > 0).slice(-PLATEAU_WINDOW);
-  if (recent.length < PLATEAU_WINDOW) return false;
-  const points = recent.map((s) => ({ x: timeX(s.date + 'T00:00:00Z'), y: s.e1rmKg }));
-  const reg = linearRegression(points);
-  const slopePerWeek = reg.slope * 7;
-  return slopePerWeek <= 0 && reg.r2 > 0.3;
+function detectVolumePlateau(sessions) {
+  const recent = sessions.filter((session) => session.volumeKg > 0).slice(-VOLUME_PLATEAU_WINDOW);
+  if (recent.length < VOLUME_PLATEAU_WINDOW) return null;
+  const volumes = recent.map((session) => session.volumeKg);
+  const peak = Math.max(...volumes);
+  const latest = volumes[volumes.length - 1];
+  if (latest > peak * 0.95) return null;
+  return {
+    kind: 'volume',
+    peakVolumeKg: peak,
+    latestVolumeKg: latest,
+    dropPct: round1(((peak - latest) / peak) * 100),
+    sessions: recent.length,
+  };
 }
 
-export function exerciseList(workouts) {
-  const index = buildIndex(workouts);
+export function exerciseProgression(entry) {
+  const sessions = entry.sessions.filter((session) => session.sets > 0);
+  if (!sessions.length) {
+    return {
+      status: 'no-data',
+      targetWeightKg: null,
+      targetReps: null,
+      failStreak: 0,
+      message: 'Log weighted sets to unlock progression tracking.',
+    };
+  }
+  const last = sessions[sessions.length - 1];
+  const workingSets = last.topSet ? [last.topSet] : [];
+  const topWeight = last.topSet?.weightKg ?? 0;
+  const topReps = last.topSet?.reps ?? last.topReps ?? 0;
+
+  let failStreak = 0;
+  for (let i = sessions.length - 1; i >= 0; i -= 1) {
+    const session = sessions[i];
+    const weight = session.topSet?.weightKg ?? 0;
+    const reps = session.topSet?.reps ?? 0;
+    if (weight === 0 && reps === 0) continue;
+    if (weight >= topWeight && reps < TARGET_REP_BAND.high) failStreak += 1;
+    else break;
+  }
+
+  if (topWeight <= 0) {
+    return {
+      status: 'add_reps',
+      targetWeightKg: 0,
+      targetReps: TARGET_REP_BAND.high,
+      failStreak,
+      message: `Bodyweight or unweighted work: aim for ${TARGET_REP_BAND.high} reps per set, then add load.`,
+    };
+  }
+
+  if (failStreak >= DELOAD_AFTER_FAILED_SESSIONS) {
+    const deloadWeight = Math.max(MIN_WEIGHT_INCREMENT_KG, Math.round((topWeight * DELOAD_FACTOR) / MIN_WEIGHT_INCREMENT_KG) * MIN_WEIGHT_INCREMENT_KG);
+    return {
+      status: 'deload',
+      targetWeightKg: deloadWeight,
+      targetReps: TARGET_REP_BAND.low,
+      failStreak,
+      message: `${failStreak} sessions stuck at ${topWeight} kg — deload to ${deloadWeight} kg for ${TARGET_REP_BAND.low} reps and build back up.`,
+    };
+  }
+
+  if (topReps >= TARGET_REP_BAND.high) {
+    const next = round1(topWeight + MIN_WEIGHT_INCREMENT_KG);
+    return {
+      status: 'add_weight',
+      targetWeightKg: next,
+      targetReps: TARGET_REP_BAND.low,
+      failStreak,
+      message: `Top set reached ${topReps} reps at ${topWeight} kg — add ${MIN_WEIGHT_INCREMENT_KG} kg and aim for ${TARGET_REP_BAND.low}.`,
+    };
+  }
+
+  return {
+    status: 'add_rep',
+    targetWeightKg: topWeight,
+    targetReps: Math.min(TARGET_REP_BAND.high, Math.max(TARGET_REP_BAND.low, topReps + 1)),
+    failStreak,
+    message: `Stay at ${topWeight} kg and add a rep: target ${Math.min(TARGET_REP_BAND.high, topReps + 1)} reps before increasing weight.`,
+  };
+}
+
+export function exerciseList(ctx) {
+  const index = buildExerciseIndex(ctx);
+  const nowT = Date.now();
   const out = [];
-  for (const agg of index.values()) {
-    const { sessions } = finalizeSessions(agg);
-    const totalSets = sessions.reduce((s, x) => s + x.sets, 0);
-    const totalReps = sessions.reduce((s, x) => s + x.reps, 0);
-    const totalVolume = sessions.reduce((s, x) => s + x.volumeKg, 0);
+  for (const entry of index.values()) {
+    const sessions = entry.sessions;
+    const totalSets = sessions.reduce((total, session) => total + session.sets, 0);
+    const totalEffective = sessions.reduce((total, session) => total + session.effectiveSets, 0);
+    const totalReps = sessions.reduce((total, session) => total + session.reps, 0);
+    const totalVolume = sessions.reduce((total, session) => total + session.volumeKg, 0);
     const FREQ_WINDOW_DAYS = 183;
-    const nowT = Date.now();
-    const recentSessions = sessions.filter((s) => nowT - new Date(s.date + 'T00:00:00Z').getTime() <= FREQ_WINDOW_DAYS * 86_400_000);
-    const freqSpanDays = recentSessions.length
-      ? Math.min(
-          FREQ_WINDOW_DAYS,
-          Math.max(7, (nowT - new Date(recentSessions[0].date + 'T00:00:00Z').getTime()) / 86_400_000),
-        )
+    const recent = sessions.filter((session) => nowT - new Date(`${session.date}T12:00:00Z`).getTime() <= FREQ_WINDOW_DAYS * 86_400_000);
+    const spanDays = recent.length
+      ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, (nowT - new Date(`${recent[0].date}T12:00:00Z`).getTime()) / 86_400_000))
       : FREQ_WINDOW_DAYS;
     const trend = trendFor(sessions, 'e1rmKg');
-    const rpeVals = sessions.filter((s) => s.avgRpe != null).map((s) => s.avgRpe);
+    const rpeValues = sessions.filter((session) => session.avgRpe != null).map((session) => session.avgRpe);
+    const e1rmPlateau = detectE1rmPlateau(sessions);
+    const volumePlateau = detectVolumePlateau(sessions);
+    const progression = exerciseProgression(entry);
+    const lastSession = sessions[sessions.length - 1];
     out.push({
-      key: agg.key,
-      title: agg.title,
-      templateId: agg.templateId,
+      key: entry.key,
+      title: entry.title,
+      templateId: entry.templateId,
+      kind: entry.kind,
+      muscles: entry.muscles,
+      primaryMuscle: entry.muscles.primary,
+      secondaryMuscles: entry.muscles.secondary,
       sessions: sessions.length,
       sets: totalSets,
+      effectiveSets: round1(totalEffective),
       reps: totalReps,
       volumeKg: Math.round(totalVolume),
-      setsPerSession: sessions.length ? Math.round((totalSets / sessions.length) * 10) / 10 : 0,
-      frequencyPerWeek: round1(recentSessions.length / (freqSpanDays / 7)),
-      avgRpe: rpeVals.length ? round1(rpeVals.reduce((s, r) => s + r, 0) / rpeVals.length) : null,
-      bestWeightKg: round1(agg.bestWeightKg),
-      bestReps: agg.bestReps,
-      bestE1rmKg: round1(agg.bestE1rmKg),
-      bestSet: agg.bestSet,
-      firstDone: agg.firstDone,
-      lastDone: agg.lastDone,
-      prCount: sessions.filter((s) => s.isPr).length,
+      setsPerSession: sessions.length ? round1(totalSets / sessions.length) : 0,
+      frequencyPerWeek: round1(recent.length / (spanDays / 7)),
+      avgRpe: rpeValues.length ? round1(rpeValues.reduce((total, value) => total + value, 0) / rpeValues.length) : null,
+      bestWeightKg: round1(entry.bestWeightKg),
+      bestReps: entry.bestReps,
+      bestE1rmKg: round1(entry.bestE1rmKg),
+      bestSet: entry.bestSet,
+      bestVolumeKg: Math.round(entry.bestVolumeKg),
+      firstDone: entry.firstDone,
+      lastDone: entry.lastDone,
+      daysSince: entry.lastDone ? daysBetween(entry.lastDone, todayKey()) : null,
+      prCount: sessions.filter((session) => session.isPr).length,
       trendSlopeKgPerWeek: trend ? trend.slopePerWeek : null,
       trendR2: trend ? trend.r2 : null,
-      plateaued: detectPlateau(sessions),
+      plateaued: !!e1rmPlateau,
+      e1rmPlateau,
+      volumePlateau,
+      stalled: !!(e1rmPlateau || volumePlateau),
+      progression,
+      nextTarget: progression.status === 'no-data' ? null : { weightKg: progression.targetWeightKg, reps: progression.targetReps },
+      lastSession: lastSession
+        ? {
+            date: lastSession.date,
+            topSet: lastSession.topSet,
+            volumeKg: lastSession.volumeKg,
+            sets: lastSession.sets,
+            avgRpe: lastSession.avgRpe,
+            topReps: lastSession.topReps,
+          }
+        : null,
     });
   }
   return out.sort((a, b) => b.volumeKg - a.volumeKg);
 }
 
-export function exerciseDetail(workouts, key) {
-  const index = buildIndex(workouts);
-  const agg = index.get(key);
-  if (!agg) return null;
-  const { sessions } = finalizeSessions(agg);
-  const trend = trendFor(sessions, 'e1rmKg');
-  const last = sessions[sessions.length - 1];
+export function findExerciseEntry(ctx, key) {
+  return buildExerciseIndex(ctx).get(key) ?? null;
+}
+
+export function resolveExerciseKey(ctx, query) {
+  const list = exerciseList(ctx);
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (!needle) return { candidates: list.slice(0, 8).map((entry) => entry.title) };
+  const exact = list.find((entry) => entry.key === query || entry.title.toLowerCase() === needle);
+  if (exact) return { entry: exact };
+  const matches = list.filter((entry) => entry.title.toLowerCase().includes(needle));
+  if (matches.length === 1) return { entry: matches[0] };
+  if (matches.length > 1) {
+    const longest = matches.reduce((best, entry) => (entry.title.length > best.title.length ? entry : best), matches[0]);
+    return { entry: longest, alternatives: matches.filter((entry) => entry !== longest).slice(0, 6).map((entry) => entry.title) };
+  }
+  return { candidates: list.slice(0, 8).map((entry) => entry.title) };
+}
+
+export function exerciseDetailFor(ctx, key, { sessionLimit = 60 } = {}) {
+  const entry = findExerciseEntry(ctx, key);
+  if (!entry) return null;
+  const sessions = entry.sessions.slice(-sessionLimit);
+  const trend = trendFor(entry.sessions, 'e1rmKg');
+  const last = entry.sessions[entry.sessions.length - 1];
   const projection = trend
-    ? PROJECTION_WEEKS.map((weeks) => {
-        const projected = last && last.e1rmKg > 0 ? last.e1rmKg + trend.slopePerWeek * weeks : null;
-        return { weeks, e1rmKg: projected == null ? null : round1(projected) };
-      })
+    ? [4, 8, 12].map((weeks) => ({
+        weeks,
+        e1rmKg: last && last.e1rmKg > 0 ? round1(last.e1rmKg + trend.slopePerWeek * weeks) : null,
+      }))
     : null;
-  const bestSet = agg.bestSet;
-  const recommendation = bestSet
-    ? bestSet.reps >= 12
-      ? `Top set reached ${bestSet.reps} reps at ${bestSet.weightKg} kg — add ~2.5 kg next session (double progression).`
-      : `Working toward 12 reps at ${bestSet.weightKg} kg (currently ${bestSet.reps}); add weight once you reach it.`
-    : 'Log weighted sets to unlock progression tracking.';
+  const progression = exerciseProgression(entry);
+  const e1rmPlateau = detectE1rmPlateau(entry.sessions);
+  const volumePlateau = detectVolumePlateau(entry.sessions);
+  const bestSet = entry.bestSet;
+  const topWeight = last?.topSet?.weightKg ?? 0;
+
   return {
-    key: agg.key,
-    title: agg.title,
-    templateId: agg.templateId,
+    key: entry.key,
+    title: entry.title,
+    templateId: entry.templateId,
+    kind: entry.kind,
+    muscles: entry.muscles,
     sessions,
-    prs: agg.prs.slice(-12).reverse(),
-    e1rmSeries: sessions.filter((s) => s.e1rmKg > 0).map((s) => ({ date: s.date, e1rmKg: s.e1rmKg })),
-    weightSeries: sessions.filter((s) => s.topSet).map((s) => ({ date: s.date, weightKg: s.topSet.weightKg })),
-    repsSeries: sessions.filter((s) => s.topReps > 0).map((s) => ({ date: s.date, reps: s.topReps })),
+    totalSessions: entry.sessions.length,
+    prs: entry.prs.slice(-16).reverse(),
+    e1rmSeries: entry.sessions.filter((session) => session.e1rmKg > 0).map((session) => ({ date: session.date, e1rmKg: session.e1rmKg })),
+    weightSeries: entry.sessions.filter((session) => session.topSet).map((session) => ({ date: session.date, weightKg: session.topSet.weightKg })),
+    repsSeries: entry.sessions.filter((session) => session.topReps > 0).map((session) => ({ date: session.date, reps: session.topReps })),
+    volumeSeries: entry.sessions.map((session) => ({ date: session.date, volumeKg: session.volumeKg, sets: session.sets, effectiveSets: session.effectiveSets })),
     trend: trend ? { slopeKgPerWeek: trend.slopePerWeek, r2: trend.r2, n: trend.n } : null,
     projection,
-    bestWeightKg: round1(agg.bestWeightKg),
-    bestE1rmKg: round1(agg.bestE1rmKg),
+    bestWeightKg: round1(entry.bestWeightKg),
+    bestE1rmKg: round1(entry.bestE1rmKg),
     bestSet,
-    plateaued: detectPlateau(sessions),
-    recommendation,
+    bestVolumeKg: Math.round(entry.bestVolumeKg),
+    plateaued: !!(e1rmPlateau || volumePlateau),
+    e1rmPlateau,
+    volumePlateau,
+    progression,
+    recommendation: progression.message,
+    e1rmBand: last?.topSet?.band ?? null,
+    warmup: topWeight > 0 ? warmupRamp(topWeight) : [],
+    lastDone: entry.lastDone,
+    maxReps: MAX_1RM_REPS,
   };
 }
 
-export function recentRecords(workouts, limit = 8) {
-  const index = buildIndex(workouts);
+export function recentRecords(ctx, limit = 8) {
+  return recordTimeline(ctx, { limit });
+}
+
+export function recordTimeline(ctx, { limit = 20, days = 0, kind = null } = {}) {
+  const cutoff = days > 0 ? addDays(todayKey(), -days) : null;
   const out = [];
-  for (const agg of index.values()) {
-    for (const pr of agg.prs) out.push({ exercise: agg.title, ...pr });
+  for (const entry of buildExerciseIndex(ctx).values()) {
+    for (const pr of entry.prs) {
+      if (cutoff && pr.date < cutoff) continue;
+      if (kind && pr.kind !== kind) continue;
+      out.push({ exercise: entry.title, key: entry.key, muscles: entry.muscles, ...pr });
+    }
   }
   return out.sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit);
+}
+
+export function allTimeRecords(ctx) {
+  const out = [];
+  for (const entry of buildExerciseIndex(ctx).values()) {
+    if (!entry.sessions.length) continue;
+    out.push({
+      key: entry.key,
+      exercise: entry.title,
+      muscles: entry.muscles,
+      bestWeightKg: round1(entry.bestWeightKg),
+      bestReps: entry.bestReps,
+      bestE1rmKg: round1(entry.bestE1rmKg),
+      bestSet: entry.bestSet,
+      bestVolumeKg: Math.round(entry.bestVolumeKg),
+      sessions: entry.sessions.length,
+      lastDone: entry.lastDone,
+      firstDone: entry.firstDone,
+      prCount: entry.prs.length,
+    });
+  }
+  return out.sort((a, b) => b.bestE1rmKg - a.bestE1rmKg || b.bestWeightKg - a.bestWeightKg);
+}
+
+export function personalRecordsFor(ctx, key) {
+  const entry = findExerciseEntry(ctx, key);
+  if (!entry) return null;
+  const byKind = {};
+  for (const pr of entry.prs) {
+    byKind[pr.kind] = pr;
+  }
+  return {
+    key: entry.key,
+    exercise: entry.title,
+    bestWeightKg: round1(entry.bestWeightKg),
+    bestReps: entry.bestReps,
+    bestE1rmKg: round1(entry.bestE1rmKg),
+    bestVolumeKg: Math.round(entry.bestVolumeKg),
+    latestByKind: byKind,
+    history: entry.prs.slice().reverse(),
+  };
+}
+
+export function warmupFor(ctx, key) {
+  const entry = findExerciseEntry(ctx, key);
+  if (!entry) return null;
+  const last = entry.sessions[entry.sessions.length - 1];
+  const weight = last?.topSet?.weightKg ?? 0;
+  return { exercise: entry.title, workingWeightKg: weight, ramp: warmupRamp(weight), estimateKg: round2(weight) };
 }

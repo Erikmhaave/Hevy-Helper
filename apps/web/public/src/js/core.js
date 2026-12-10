@@ -1,0 +1,168 @@
+export const $ = (id) => document.getElementById(id);
+
+export const KG_PER_LB = 0.45359237;
+
+export const state = {
+  page: 1,
+  query: '',
+  from: '',
+  to: '',
+  unit: localStorage.getItem('hh_unit') === 'lb' ? 'lb' : 'kg',
+  exQuery: '',
+  exSort: 'volume',
+  exMuscle: '',
+  exList: null,
+  exTaxonomy: null,
+  measureField: 'weight_kg',
+  measurements: null,
+  recordsDays: 0,
+  compareDays: 28,
+  balanceDays: 28,
+  split: null,
+  goals: null,
+};
+
+export function unitLabel() {
+  return state.unit === 'lb' ? 'lb' : 'kg';
+}
+
+export function toDisplay(kg) {
+  const value = Number(kg);
+  if (!Number.isFinite(value)) return 0;
+  return state.unit === 'lb' ? value / KG_PER_LB : value;
+}
+
+export function toKg(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0;
+  return state.unit === 'lb' ? number * KG_PER_LB : number;
+}
+
+export function fmtNum(value, digits = 1) {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  return Number(value).toLocaleString('en-US', { maximumFractionDigits: digits });
+}
+
+export function fmtWeight(kg, digits = 1) {
+  if (kg == null || !Number.isFinite(Number(kg))) return '—';
+  return `${fmtNum(toDisplay(kg), digits)} ${unitLabel()}`;
+}
+
+export function fmtInt(value) {
+  return Number(value || 0).toLocaleString('en-US');
+}
+
+export function fmtCompact(value) {
+  let number = Number(value || 0);
+  const sign = number < 0 ? '-' : '';
+  number = Math.abs(number);
+  if (number >= 1e6) return `${sign}${(number / 1e6).toFixed(number >= 1e7 ? 0 : 1).replace(/\.0$/, '')}M`;
+  if (number >= 1e3) return `${sign}${(number / 1e3).toFixed(number >= 1e5 ? 0 : 1).replace(/\.0$/, '')}k`;
+  return `${sign}${Math.round(number)}`;
+}
+
+export function fmtVolume(kg) {
+  return `${fmtCompact(toDisplay(kg))} ${unitLabel()}`;
+}
+
+export function fmtDate(iso) {
+  if (!iso) return '—';
+  const date = new Date(String(iso).length <= 10 ? `${iso}T12:00:00Z` : iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function fmtDateTime(iso) {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+export function fmtHours(minutes) {
+  if (!minutes) return '—';
+  const hours = Math.floor(minutes / 60);
+  const rest = Math.round(minutes % 60);
+  return hours ? `${fmtInt(hours)}h ${rest}m` : `${rest}m`;
+}
+
+export function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+}
+
+export function emptyState(message) {
+  return `<p class="empty">${escapeHtml(message)}</p>`;
+}
+
+export function showToast(message, kind = 'info') {
+  const region = $('toast-region');
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  region.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 320);
+  }, 4200);
+}
+
+export async function api(path, options = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  if (res.status === 401) {
+    showLogin();
+    throw new Error('Not logged in');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+export function showLogin() {
+  $('app').classList.add('hidden');
+  $('login-view').classList.remove('hidden');
+}
+
+export function deltaChip(label, delta, formatter = (value) => fmtCompact(value)) {
+  if (!delta) return `<div class="measure-chip"><div class="m-label">${escapeHtml(label)}</div><div class="m-value">—</div></div>`;
+  const direction = delta.direction === 'up' ? '▲' : delta.direction === 'down' ? '▼' : '·';
+  const cls = delta.direction === 'up' ? 'delta-up' : delta.direction === 'down' ? 'delta-down' : 'delta-flat';
+  const pct = delta.pct == null ? '' : ` <span class="delta-pct">${delta.pct > 0 ? '+' : ''}${delta.pct}%</span>`;
+  return `<div class="measure-chip"><div class="m-label">${escapeHtml(label)}</div><div class="m-value ${cls}">${direction} ${formatter(delta.absolute)}${pct}</div></div>`;
+}
+
+export function setUnit(unit) {
+  state.unit = unit === 'lb' ? 'lb' : 'kg';
+  localStorage.setItem('hh_unit', state.unit);
+  const button = $('unit-btn');
+  if (button) button.textContent = state.unit;
+  window.dispatchEvent(new CustomEvent('hh:unit-change'));
+}
+
+export function emptyOverview() {
+  return {
+    totalWorkouts: 0,
+    totalVolumeKg: 0,
+    totalSets: 0,
+    effectiveSets: 0,
+    totalReps: 0,
+    totalMinutes: 0,
+    avgDurationMin: null,
+    avgRpe: null,
+    workoutsPerWeek: 0,
+    consistencyPct: 0,
+    currentWeekStreak: 0,
+    longestWeekStreak: 0,
+    workoutsThisMonth: 0,
+    volumeThisMonthKg: 0,
+    currentStreakDays: 0,
+    firstWorkout: null,
+    lastWorkout: null,
+    monthly: [],
+    last12Weeks: [],
+    topExercises: [],
+    weekdays: [],
+    cardioMinutes: 0,
+    warmupSets: 0,
+    bodyweight: null,
+  };
+}
