@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test \"test/*.test.js\"",
+    "test": "node --test test/*.test.js",
     "check": "node --check server.js && for f in lib/*.js public/src/js/*.js; do node --check \"$f\" || exit 1; done"
   }
 }
