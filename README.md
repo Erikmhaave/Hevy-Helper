@@ -67,7 +67,8 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
    npm start
    ```
 
-   No dependencies to install — Node.js ≥ 20 standard library only.
+   No runtime dependencies — Node.js ≥ 20 standard library only. The single dev dependency is TypeScript,
+   used by `npm run check` to type-check the JSDoc annotations below (`npm install --prefix apps/web`, once).
 
 4. Open <http://localhost:3000>, click **Connect with Hevy**, approve the read-only scopes, then press
    **Sync** (or just wait — the first load auto-syncs).
@@ -201,7 +202,7 @@ above when enabled). Rate limit reference: <https://developers.hevy.com/rate-lim
 
 ```bash
 npm test        # node:test suites: unit, analytics, coach contract, frontend wiring, end-to-end
-npm run check   # syntax check every module
+npm run check   # syntax check every module, then type-check the backend
 ```
 
 - `test/*.test.js` covers the pure modules with fixture workouts: set normalization, taxonomy inference,
@@ -211,7 +212,12 @@ npm run check   # syntax check every module
 - `test/frontend.test.js` checks that every DOM id and named import the frontend uses actually exists.
 - `test/e2e.test.js` boots the real server against a seeded cache and renders every page through a DOM stub,
   so a broken endpoint or render throws in CI.
-- `.github/workflows/ci.yml` runs both commands on Node 20 and 22.
+- `npm run check` runs `node --check` on every module and then `tsc -p tsconfig.json`. The compiler runs
+  with `checkJs` and `strictNullChecks` over `server.js`, `lib/` and `types.d.ts`, with no build step and no
+  emitted output: `types.d.ts` holds the Hevy data model, the normalized set/totals shapes and the
+  `TrainingContext`, and the modules annotate their boundaries with JSDoc. That is what makes nullable
+  measurements, a null `topSet` and mistyped totals a CI failure instead of a runtime surprise.
+- `.github/workflows/ci.yml` installs the dev dependency and runs both commands on Node 20 and 22.
 
 ## Security notes
 

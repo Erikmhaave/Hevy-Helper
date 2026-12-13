@@ -5,6 +5,10 @@ import { estimate1rmRpe, estimate1rmBand } from './strength.js';
 
 export const WORKING_TYPES = new Set(['normal', 'dropset', 'failure']);
 
+/**
+ * @param {import('../types.js').CachedData} [cached]
+ * @returns {import('../types.js').TrainingContext}
+ */
 export function createTrainingContext(cached = {}) {
   const workouts = Array.isArray(cached.workouts) ? sortByDateDesc(cached.workouts) : [];
   const measurements = Array.isArray(cached.measurements) ? cached.measurements : [];
@@ -53,6 +57,7 @@ export function createTrainingContext(cached = {}) {
       let rpeSum = 0;
       let rpeCount = 0;
       let heaviest = 0;
+      /** @type {import('../types.js').TopSet | null} */
       let topSet = null;
       let topReps = 0;
       let bestE1rm = 0;

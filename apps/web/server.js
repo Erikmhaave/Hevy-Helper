@@ -186,6 +186,7 @@ function readRawBody(req, limit = 512 * 1024) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > limit) {
+        /** @type {Error & { statusCode?: number }} */
         const error = new Error('Body too large');
         error.statusCode = 413;
         reject(error);
@@ -205,6 +206,7 @@ async function readBody(req, limit = 512 * 1024) {
   try {
     return JSON.parse(raw);
   } catch {
+    /** @type {Error & { statusCode?: number }} */
     const error = new Error('Invalid JSON body');
     error.statusCode = 400;
     throw error;
@@ -269,7 +271,7 @@ async function doSyncUserData(session, reasons) {
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, Math.max(1, updated.length)) }, worker));
-      workouts.sort((a, b) => new Date(b.start_time) - new Date(a.start_time));
+      workouts.sort((a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime());
       lastEventSync = new Date().toISOString();
     } catch {}
   }
@@ -896,8 +898,8 @@ const routes = {
           (workout.exercises ?? []).some((exercise) => (exercise.title || '').toLowerCase().includes(query)),
       );
     }
-    if (from) list = list.filter((workout) => dayKey(workout.start_time) >= from);
-    if (to) list = list.filter((workout) => dayKey(workout.start_time) <= to);
+    if (from) list = list.filter((workout) => (dayKey(workout.start_time) ?? '') >= from);
+    if (to) list = list.filter((workout) => (dayKey(workout.start_time) ?? '') <= to);
     const start = (page - 1) * pageSize;
     sendJson(res, 200, {
       total: list.length,
@@ -1183,6 +1185,9 @@ const routes = {
   },
 };
 
+/**
+ * @type {Array<[string, string, (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, url: URL) => unknown]>}
+ */
 const HELP_ROUTES = [
   ['GET', '/healthz', (req, res) => sendJson(res, 200, { ok: true, uptime: Math.round(process.uptime()) })],
   [
@@ -1216,7 +1221,7 @@ const HELP_ROUTES = [
             const client = makeClient(active);
             const workout = await client.getWorkout(workoutId);
             const workouts = [...(cached.workouts ?? []).filter((entry) => entry.id !== workoutId), workout].sort(
-              (a, b) => new Date(b.start_time) - new Date(a.start_time),
+              (a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime(),
             );
             cache.set(userKey(active), {
               ...cached,
@@ -1237,7 +1242,7 @@ const HELP_ROUTES = [
 ];
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const url = new URL(req.url ?? '/', `http://${req.headers.host || 'localhost'}`);
   const pathName = url.pathname;
 
   try {

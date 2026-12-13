@@ -11,6 +11,21 @@ const RATE_LIMIT_MAX_RETRIES = 2;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * @typedef {object} RequestOptions
+ * @property {'GET' | 'POST' | 'PUT' | 'DELETE'} [method]
+ * @property {Record<string, string | number | null | undefined>} [query]
+ * @property {unknown} [body]
+ * @property {number} [retry]
+ * @property {string | null} [scope]
+ */
+
+/**
+ * @typedef {object} PagedOptions
+ * @property {number} [pageSize]
+ * @property {string | null} [scope]
+ */
+
 export function authorizeUrl(clientId, redirectUri, state) {
   const url = new URL(AUTHORIZE_URL);
   url.searchParams.set('client_id', clientId);
@@ -109,12 +124,16 @@ export class HevyClient {
     return this.#refresh();
   }
 
+  /**
+   * @param {string} pathname
+   * @param {RequestOptions} [options]
+   */
   async request(pathname, { method = 'GET', query, body, retry = 0, scope = null } = {}) {
     const token = await this.#accessToken();
     const url = new URL(API_BASE + pathname);
     if (query) {
       for (const [k, v] of Object.entries(query)) {
-        if (v !== undefined && v !== null) url.searchParams.set(k, v);
+        if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
       }
     }
     const res = await fetchWithTimeout(url, {
@@ -180,6 +199,7 @@ export class HevyClient {
     return this.request(`/workouts/${id}`);
   }
 
+  /** @param {{ pageSize?: number, onProgress?: (done: number, total: number) => void }} [options] */
   async getAllWorkouts({ pageSize = 10, onProgress } = {}) {
     const first = await this.request('/workouts', { query: { page: 1, pageSize } });
     const pageCount = first.page_count ?? 1;
@@ -196,7 +216,7 @@ export class HevyClient {
       }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, total - 1)) }, worker));
-    return workouts.sort((a, b) => new Date(b.start_time) - new Date(a.start_time));
+    return workouts.sort((a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime());
   }
 
   async getAllMeasurements({ pageSize = 10 } = {}) {
@@ -212,13 +232,18 @@ export class HevyClient {
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, Math.max(1, pageCount - 1)) }, worker));
-    return items.sort((a, b) => new Date(b.date) - new Date(a.date));
+    return items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }
 
   getExerciseHistory(exerciseTemplateId) {
     return this.request(`/exercise_history/${exerciseTemplateId}`, { scope: 'read-workout' });
   }
 
+  /**
+   * @param {string} pathname
+   * @param {string} key
+   * @param {PagedOptions} [options]
+   */
   async getPaged(pathname, key, { pageSize = 10, scope = null } = {}) {
     const first = await this.request(pathname, { query: { page: 1, pageSize }, scope });
     const pageCount = Math.min(60, first?.page_count ?? 1);

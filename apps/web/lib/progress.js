@@ -176,6 +176,7 @@ export function analyzeComposition(measurements, { heightCm = null, targetWeight
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function analyzeLoad(ctx) {
   const dailyMap = new Map();
   const cardioByDay = new Map();
@@ -242,6 +243,7 @@ export function analyzeLoad(ctx) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function analyzeExercises(ctx, { limit = 24 } = {}) {
   const list = [];
   for (const workout of ctx.workouts) {
@@ -268,9 +270,10 @@ export function analyzeExercises(ctx, { limit = 24 } = {}) {
       bestWeightKg: 0,
     };
     entry.sessions.add(item.workout.id);
-    if (stats.topSet?.e1rmKg > 0) {
-      entry.points.push({ date: day, x: xDaysAgo(day), y: stats.topSet.e1rmKg });
-      if (!entry.bestSet || stats.topSet.e1rmKg > entry.bestE1rm) entry.bestSet = stats.topSet;
+    const topSet = stats.topSet;
+    if (topSet && topSet.e1rmKg > 0) {
+      entry.points.push({ date: day, x: xDaysAgo(day), y: topSet.e1rmKg });
+      if (!entry.bestSet || topSet.e1rmKg > entry.bestE1rm) entry.bestSet = topSet;
     }
     if (stats.heaviestKg > 0) {
       entry.weightPoints.push({ date: day, x: xDaysAgo(day), y: stats.heaviestKg });
@@ -302,7 +305,7 @@ export function analyzeExercises(ctx, { limit = 24 } = {}) {
       slopeKgPerWeek: slopeKgPerWeek == null ? null : round2(slopeKgPerWeek),
       r2: reg ? round3(reg.r2) : null,
       projection,
-      weeksToNext5kg: reg && slopeKgPerWeek > 0.1 ? round1(NEXT_MILESTONE_KG / slopeKgPerWeek) : null,
+      weeksToNext5kg: reg && slopeKgPerWeek != null && slopeKgPerWeek > 0.1 ? round1(NEXT_MILESTONE_KG / slopeKgPerWeek) : null,
       lastDone: points.length ? points[points.length - 1].date : null,
       bestWeightKg: round1(entry.bestWeightKg),
       series: points.map((point) => ({ date: point.date, e1rmKg: round1(point.y) })),
@@ -313,6 +316,7 @@ export function analyzeExercises(ctx, { limit = 24 } = {}) {
   return out.sort((a, b) => b.sessions - a.sessions || b.bestE1rmKg - a.bestE1rmKg).slice(0, limit);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function detraining(ctx, { minGapDays = 14 } = {}) {
   const days = [...new Set(ctx.workouts.map((workout) => dayKey(workout.start_time)).filter(Boolean))].sort();
   const gaps = [];
@@ -343,6 +347,7 @@ export function detraining(ctx, { minGapDays = 14 } = {}) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function deloadAdvice(ctx, load, { stalls = 0 } = {}) {
   const reasons = [];
   if (load.acwr != null && load.acwr > 1.3) reasons.push({ kind: 'acwr', detail: `Acute:chronic workload ${load.acwr} is above the 1.3 spike threshold.` });
@@ -361,6 +366,7 @@ export function deloadAdvice(ctx, load, { stalls = 0 } = {}) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function computeProgress(ctx) {
   const weight = analyzeWeight(ctx.measurements);
   const measurements = analyzeMeasurements(ctx.measurements);
@@ -379,6 +385,7 @@ export function computeProgress(ctx) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function volumeTrend(ctx, { weeks = 12 } = {}) {
   const out = [];
   const today = todayKey();

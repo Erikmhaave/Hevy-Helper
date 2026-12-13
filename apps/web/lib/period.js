@@ -14,6 +14,7 @@ export function windowBounds(days, endDay = todayKey()) {
   return { days: safeDays, startDay: addDays(endDay, -(safeDays - 1)), endDay };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function windowStats(ctx, { days = 28, endDay = todayKey() } = {}) {
   const bounds = windowBounds(days, endDay);
   const workouts = ctx.workouts.filter((workout) => inWindow(workout, bounds));
@@ -69,7 +70,7 @@ export function windowStats(ctx, { days = 28, endDay = todayKey() } = {}) {
         entry.topSet = stats.topSet;
       }
       const day = dayKey(workout.start_time);
-      if (!entry.lastDone || day > entry.lastDone) entry.lastDone = day;
+      if (day && (!entry.lastDone || day > entry.lastDone)) entry.lastDone = day;
       exercises.set(key, entry);
 
       const { primary, secondary } = stats.muscles;
@@ -90,7 +91,10 @@ export function windowStats(ctx, { days = 28, endDay = todayKey() } = {}) {
     muscle.effectiveSets = round1(muscle.effectiveSets);
   }
 
-  const bodyweightEntry = ctx.measurements.find((entry) => dayKey(entry.date) >= bounds.startDay && dayKey(entry.date) <= bounds.endDay);
+  const bodyweightEntry = ctx.measurements.find((entry) => {
+    const entryDay = dayKey(entry.date);
+    return entryDay != null && entryDay >= bounds.startDay && entryDay <= bounds.endDay;
+  });
 
   return {
     ...bounds,
@@ -124,6 +128,7 @@ function delta(current, previous, field) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function comparePeriods(ctx, days = 28, endDay = todayKey()) {
   const current = windowStats(ctx, { days, endDay });
   const previous = windowStats(ctx, { days, endDay: addDays(current.startDay, -1) });
@@ -200,9 +205,12 @@ function summarizeForCompare(stats) {
 
 function bodyweightSlope(ctx, current, previous) {
   const entries = ctx.measurements
-    .filter((entry) => dayKey(entry.date) >= previous.startDay)
+    .filter((entry) => {
+      const entryDay = dayKey(entry.date);
+      return entryDay != null && entryDay >= previous.startDay;
+    })
     .filter((entry) => Number(entry.weight_kg) > 0)
-    .map((entry) => ({ day: dayKey(entry.date), kg: Number(entry.weight_kg) }))
+    .map((entry) => ({ day: dayKey(entry.date) ?? '', kg: Number(entry.weight_kg) }))
     .sort((a, b) => a.day.localeCompare(b.day));
   if (entries.length < 3) return null;
   const first = entries[0];
@@ -219,6 +227,7 @@ function bodyweightSlope(ctx, current, previous) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function relativeStrengthReport(ctx, { days = 84, endDay = todayKey() } = {}) {
   const stats = windowStats(ctx, { days, endDay });
   const bodyweight =
@@ -274,6 +283,7 @@ const GIRTH_PAIRS = [
   ['calf', 'left_calf_cm', 'right_calf_cm'],
 ];
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function girthSymmetry(ctx) {
   const latest = ctx.measurements[0];
   if (!latest) return [];
@@ -294,6 +304,7 @@ export function girthSymmetry(ctx) {
   return out;
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function muscleSeriesFor(ctx, muscle, weeks = 12, endDay = todayKey()) {
   const out = [];
   for (let week = weeks - 1; week >= 0; week -= 1) {
@@ -315,6 +326,7 @@ export function muscleSeriesFor(ctx, muscle, weeks = 12, endDay = todayKey()) {
   return out;
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function e1rmSeriesForExercise(ctx, key, limit = 30) {
   const points = [];
   for (const workout of [...ctx.workouts].reverse()) {
@@ -329,6 +341,7 @@ export function e1rmSeriesForExercise(ctx, key, limit = 30) {
   return points.slice(-limit);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function bestE1rmOf(ctx, exerciseTitle) {
   let best = 0;
   const needle = String(exerciseTitle ?? '').toLowerCase();

@@ -13,10 +13,20 @@ const WEIGHTS = {
 
 const CODE_SCORE = { good: 1, warn: 0.6, bad: 0.2, unknown: 0.7 };
 
+/**
+ * @param {string} id
+ * @param {string} label
+ * @param {string} code
+ * @param {string} detail
+ * @param {string} fix
+ * @param {number | null} [value]
+ * @param {number | null} [target]
+ */
 function check(id, label, code, detail, fix, value = null, target = null) {
   return { id, label, code, detail, fix, value, target };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function workoutDuplicates(ctx) {
   const byDay = new Map();
   for (const workout of ctx.workouts) {
@@ -71,6 +81,7 @@ function fragmentation(ctx) {
   return groups;
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function unitsLookConverted(ctx) {
   const sample = [];
   for (const workout of ctx.workouts) {
@@ -87,6 +98,7 @@ export function unitsLookConverted(ctx) {
   return { suspicious: oddShare > 60, samples: sample.length, oddShare };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function dataQuality(ctx) {
   const checks = [];
   const overviewRpe = { logged: 0, missing: 0, duration: 0, workouts: 0 };

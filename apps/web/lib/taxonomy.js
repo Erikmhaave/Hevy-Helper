@@ -74,6 +74,7 @@ export const VOLUME_LANDMARKS = {
   neck: { mev: 2, mav: 6, mrv: 10 },
 };
 
+/** @type {Array<[RegExp, string, string[], string | null]>} */
 const RULES = [
   [/close grip bench|close-grip bench|cg bench|jm press/, 'triceps', ['chest', 'shoulders'], 'barbell'],
   [/incline.*(press|bench|chest)|incline.*fly/, 'chest', ['shoulders', 'triceps'], null],
@@ -115,6 +116,7 @@ const RULES = [
   [/burpee|thruster|clean|snatch|jerk|kettlebell swing|turkish get.?up|wall ball|devil press|swing/, 'full_body', [], null],
 ];
 
+/** @type {Array<[RegExp, string]>} */
 const EQUIPMENT_RULES = [
   [/barbell|ez.?bar|(^|\W)bb(\W|$)/, 'barbell'],
   [/dumbbell|(^|\W)db(\W|$)/, 'dumbbell'],

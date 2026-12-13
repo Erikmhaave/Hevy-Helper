@@ -112,6 +112,7 @@ export function goalProgress({ goals, overview, weight, composition, measurement
   const latestWeight =
     weight?.series?.length ? weight.series[weight.series.length - 1].weightKg : measurements?.latest?.weight_kg ?? null;
   const weightSlope = weight?.rolling?.kgPerWeek ?? weight?.trend?.slopeKgPerWeek ?? null;
+  /** @type {Record<string, unknown> | null} */
   let bodyweight = null;
   if (merged.bodyweightGoalKg != null && latestWeight != null) {
     const projectionResult = projection(latestWeight, merged.bodyweightGoalKg, weightSlope);
@@ -133,6 +134,7 @@ export function goalProgress({ goals, overview, weight, composition, measurement
   }
 
   const latestFat = composition?.latestFatPercent ?? null;
+  /** @type {Record<string, unknown> | null} */
   let bodyFat = null;
   if (merged.bodyFatGoalPct != null && latestFat != null) {
     bodyFat = {

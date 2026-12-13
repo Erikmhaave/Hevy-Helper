@@ -55,6 +55,7 @@ export function estimate1rmBand(weightKg, reps, rpe) {
 }
 
 export function bestE1rmForSets(sets) {
+  /** @type {{ e1rmKg: number, weightKg: number, reps: number, rpe: number | null } | null} */
   let best = null;
   for (const set of sets ?? []) {
     const estimate = estimate1rmRpe(set.weight_kg, set.reps, set.rpe);

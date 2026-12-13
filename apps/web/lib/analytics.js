@@ -45,6 +45,7 @@ export function longestRun(days) {
   return best;
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function computeOverview(ctx) {
   const workouts = ctx.workouts;
   const chronological = [...workouts].sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
@@ -140,10 +141,10 @@ export function computeOverview(ctx) {
   const today = todayKey();
   const nowT = Date.now();
   const recentWorkouts = chronological.filter(
-    (workout) => nowT - new Date(workout.start_time).getTime() <= FREQ_WINDOW_DAYS * 86_400_000,
+    (workout) => nowT - new Date(workout.start_time ?? NaN).getTime() <= FREQ_WINDOW_DAYS * 86_400_000,
   );
   const freqSpanDays = recentWorkouts.length
-    ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, (nowT - new Date(recentWorkouts[0].start_time).getTime()) / 86_400_000))
+    ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, (nowT - new Date(recentWorkouts[0].start_time ?? NaN).getTime()) / 86_400_000))
     : FREQ_WINDOW_DAYS;
 
   const weekEntries = [...weeks.values()].sort((a, b) => a.weekStart.localeCompare(b.weekStart));
@@ -181,7 +182,7 @@ export function computeOverview(ctx) {
 
   const bodyweightSeries = ctx.measurements
     .filter((entry) => Number(entry.weight_kg) > 0)
-    .map((entry) => ({ date: dayKey(entry.date), weightKg: Number(entry.weight_kg) }))
+    .map((entry) => ({ date: dayKey(entry.date) ?? '', weightKg: Number(entry.weight_kg) }))
     .filter((entry) => entry.date)
     .sort((a, b) => a.date.localeCompare(b.date));
 
@@ -234,10 +235,12 @@ export function computeOverview(ctx) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function weeklyVolume(ctx, { weeks = 12 } = {}) {
   return computeOverview(ctx).last12Weeks.slice(-weeks);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function consistencySeries(ctx, { weeks = 12 } = {}) {
   return computeOverview(ctx).last12Weeks.slice(-weeks);
 }

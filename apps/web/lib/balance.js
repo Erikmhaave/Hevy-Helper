@@ -11,6 +11,7 @@ const MAX_FOCUS_MUSCLES = 4;
 const REST_MUSCLE_DAYS = 2;
 const COMPOUND_MUSCLES = new Set(['chest', 'upper_back', 'lats', 'quadriceps', 'hamstrings', 'glutes', 'shoulders']);
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function muscleAttributionForWorkout(ctx, workout) {
   const map = new Map();
   for (const exercise of workout.exercises ?? []) {
@@ -25,6 +26,7 @@ export function muscleAttributionForWorkout(ctx, workout) {
   return map;
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function sessionMuscleProfile(ctx, workout) {
   const map = muscleAttributionForWorkout(ctx, workout);
   let upper = 0;
@@ -42,6 +44,7 @@ export function sessionMuscleProfile(ctx, workout) {
   return { map, upper, lower, push, pull, core, total: upper + lower + core };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function classifySession(ctx, workout) {
   const profile = sessionMuscleProfile(ctx, workout);
   const totals = ctx.totals(workout);
@@ -63,6 +66,7 @@ export function classifySession(ctx, workout) {
   return { type: 'mixed', profile, confidence: 0.5 };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function detectSplit(ctx, { sessions = 16 } = {}) {
   const recent = ctx.workouts.slice(0, sessions);
   if (recent.length < 6) {
@@ -155,6 +159,7 @@ function statusFor(weeklySets, daysSince, landmark) {
     : { code: 'neglected', label: 'No sets in the window' };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayKey() } = {}) {
   const startDay = addDays(endDay, -(days - 1));
   const recentStart = addDays(endDay, -(RECENT_DAYS - 1));
@@ -249,6 +254,7 @@ export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayK
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function trainingGaps(ctx, { thresholdDays = GAP_THRESHOLD_DAYS, endDay = todayKey() } = {}) {
   const balance = muscleBalance(ctx, { endDay });
   const gaps = [];
@@ -289,6 +295,7 @@ function priorityFor(entry) {
   return round1(((0.55 * recovery) + (0.45 * deficit)) * overload);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType = null } = {}) {
   const balance = muscleBalance(ctx, { endDay });
   const split = detectSplit(ctx);
@@ -410,6 +417,7 @@ export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType 
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function volumeLandmarkReport(ctx, { endDay = todayKey() } = {}) {
   const balance = muscleBalance(ctx, { endDay });
   return {
@@ -431,6 +439,7 @@ export function volumeLandmarkReport(ctx, { endDay = todayKey() } = {}) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function antagonistReport(ctx, { endDay = todayKey() } = {}) {
   const report = relativeRatios(ctx, endDay);
   return report;

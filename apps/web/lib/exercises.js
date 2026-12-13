@@ -10,8 +10,10 @@ const MIN_WEIGHT_INCREMENT_KG = 2.5;
 const DELOAD_AFTER_FAILED_SESSIONS = 3;
 const DELOAD_FACTOR = 0.9;
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function buildExerciseIndex(ctx) {
   if (ctx._exerciseIndex) return ctx._exerciseIndex;
+  /** @type {Map<string, import('../types.js').ExerciseRecord>} */
   const index = new Map();
   const chronological = sortByDateAsc(ctx.workouts);
 
@@ -21,6 +23,7 @@ export function buildExerciseIndex(ctx) {
     for (const exercise of workout.exercises ?? []) {
       const key = exerciseKeyOf(exercise);
       const stats = ctx.exerciseTotals(workout, exercise);
+      /** @type {import('../types.js').ExerciseRecord} */
       const entry = index.get(key) ?? {
         key,
         title: stats.title,
@@ -52,7 +55,7 @@ export function buildExerciseIndex(ctx) {
         heaviestKg: stats.heaviestKg,
         kind: stats.kind,
         isPr: false,
-        prKinds: [],
+        prKinds: /** @type {string[]} */ ([]),
       };
       const pushPr = (kind, value, extra = {}) => {
         entry.prs.push({ date: day, kind, value: round1(value), workoutId: workout.id, ...extra });
@@ -205,6 +208,7 @@ export function exerciseProgression(entry) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function exerciseList(ctx) {
   const index = buildExerciseIndex(ctx);
   const nowT = Date.now();
@@ -221,7 +225,7 @@ export function exerciseList(ctx) {
       ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, (nowT - new Date(`${recent[0].date}T12:00:00Z`).getTime()) / 86_400_000))
       : FREQ_WINDOW_DAYS;
     const trend = trendFor(sessions, 'e1rmKg');
-    const rpeValues = sessions.filter((session) => session.avgRpe != null).map((session) => session.avgRpe);
+    const rpeValues = sessions.filter((session) => session.avgRpe != null).map((session) => session.avgRpe ?? 0);
     const e1rmPlateau = detectE1rmPlateau(sessions);
     const volumePlateau = detectVolumePlateau(sessions);
     const progression = exerciseProgression(entry);
@@ -274,10 +278,12 @@ export function exerciseList(ctx) {
   return out.sort((a, b) => b.volumeKg - a.volumeKg);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function findExerciseEntry(ctx, key) {
   return buildExerciseIndex(ctx).get(key) ?? null;
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function resolveExerciseKey(ctx, query) {
   const list = exerciseList(ctx);
   const needle = String(query ?? '').trim().toLowerCase();
@@ -293,6 +299,7 @@ export function resolveExerciseKey(ctx, query) {
   return { candidates: list.slice(0, 8).map((entry) => entry.title) };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function exerciseDetailFor(ctx, key, { sessionLimit = 60 } = {}) {
   const entry = findExerciseEntry(ctx, key);
   if (!entry) return null;
@@ -321,7 +328,7 @@ export function exerciseDetailFor(ctx, key, { sessionLimit = 60 } = {}) {
     totalSessions: entry.sessions.length,
     prs: entry.prs.slice(-16).reverse(),
     e1rmSeries: entry.sessions.filter((session) => session.e1rmKg > 0).map((session) => ({ date: session.date, e1rmKg: session.e1rmKg })),
-    weightSeries: entry.sessions.filter((session) => session.topSet).map((session) => ({ date: session.date, weightKg: session.topSet.weightKg })),
+    weightSeries: entry.sessions.filter((session) => session.topSet).map((session) => ({ date: session.date, weightKg: session.topSet?.weightKg ?? 0 })),
     repsSeries: entry.sessions.filter((session) => session.topReps > 0).map((session) => ({ date: session.date, reps: session.topReps })),
     volumeSeries: entry.sessions.map((session) => ({ date: session.date, volumeKg: session.volumeKg, sets: session.sets, effectiveSets: session.effectiveSets })),
     trend: trend ? { slopeKgPerWeek: trend.slopePerWeek, r2: trend.r2, n: trend.n } : null,
@@ -343,10 +350,12 @@ export function exerciseDetailFor(ctx, key, { sessionLimit = 60 } = {}) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function recentRecords(ctx, limit = 8) {
   return recordTimeline(ctx, { limit });
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function recordTimeline(ctx, { limit = 20, days = 0, kind = null } = {}) {
   const cutoff = days > 0 ? addDays(todayKey(), -days) : null;
   const out = [];
@@ -360,6 +369,7 @@ export function recordTimeline(ctx, { limit = 20, days = 0, kind = null } = {}) 
   return out.sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function allTimeRecords(ctx) {
   const out = [];
   for (const entry of buildExerciseIndex(ctx).values()) {
@@ -382,6 +392,7 @@ export function allTimeRecords(ctx) {
   return out.sort((a, b) => b.bestE1rmKg - a.bestE1rmKg || b.bestWeightKg - a.bestWeightKg);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function personalRecordsFor(ctx, key) {
   const entry = findExerciseEntry(ctx, key);
   if (!entry) return null;

@@ -17,6 +17,7 @@ const CSV_HEADER = [
   'distance_meters',
 ];
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function exportCsv(ctx) {
   const rows = [CSV_HEADER.join(',')];
   for (const workout of ctx.workouts) {

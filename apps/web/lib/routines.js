@@ -46,6 +46,7 @@ export function matchWorkoutRoutine(workout, routines) {
   const performed = new Set(
     (workout.exercises ?? []).map((exercise) => slug(exercise.title)).filter((value) => value),
   );
+  /** @type {{ routine: any, score: number } | null} */
   let best = null;
   for (const routine of routines) {
     const score = jaccard(performed, routine.titleSlugs);
@@ -55,6 +56,7 @@ export function matchWorkoutRoutine(workout, routines) {
   return best;
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
   const routines = routinesFromCache(ctx.routines);
   if (!routines.length) {
@@ -144,7 +146,7 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
     };
     bucket.sessionsMatched += 1;
     bucket.adherenceTotal += session.adherence;
-    if (!bucket.lastUsed || session.date > bucket.lastUsed) bucket.lastUsed = session.date;
+    if (session.date && (!bucket.lastUsed || session.date > bucket.lastUsed)) bucket.lastUsed = session.date;
     perRoutine.set(match.routine.id, bucket);
   }
 
@@ -179,6 +181,7 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
   };
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
 export function planExerciseFor(ctx, routineTitle, exerciseTitle) {
   const routines = routinesFromCache(ctx.routines);
   const routine =
