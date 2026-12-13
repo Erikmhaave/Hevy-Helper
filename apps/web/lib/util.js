@@ -59,10 +59,21 @@ export function dayKey(iso) {
   return date.toISOString().slice(0, 10);
 }
 
+const dayMsCache = new Map();
+
+/**
+ * @param {string | null | undefined} day
+ * @returns {number}
+ */
 export function dayMs(day) {
   if (!day) return NaN;
-  const [y, m, d] = String(day).slice(0, 10).split('-').map(Number);
-  return Date.UTC(y, (m ?? 1) - 1, d ?? 1, 12);
+  const key = String(day).slice(0, 10);
+  const cached = dayMsCache.get(key);
+  if (cached !== undefined) return cached;
+  const [y, m, d] = key.split('-').map(Number);
+  const ms = Date.UTC(y, (m ?? 1) - 1, d ?? 1, 12);
+  dayMsCache.set(key, ms);
+  return ms;
 }
 
 export function addDays(day, count) {

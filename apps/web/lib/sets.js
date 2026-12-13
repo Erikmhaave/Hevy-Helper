@@ -1,4 +1,4 @@
-import { dayKey, daysBetween, num, round1 } from './util.js';
+import { DAY_MS, dayKey, dayMs, num, round1 } from './util.js';
 
 export const WORKING_SET_TYPES = new Set(['normal', 'dropset', 'failure']);
 
@@ -49,15 +49,25 @@ export function exerciseKind(exercise, template) {
   return 'unknown';
 }
 
+/**
+ * @param {import('../types.js').Measurement[]} measurements
+ * @param {string | null | undefined} day
+ * @returns {{ weightKg: number, distance: number, day: string } | null}
+ */
 export function bodyweightAt(measurements, day) {
   if (!Array.isArray(measurements) || !measurements.length || !day) return null;
+  const targetMs = dayMs(day);
+  if (!Number.isFinite(targetMs)) return null;
+  /** @type {{ weightKg: number, distance: number, day: string } | null} */
   let best = null;
   for (const entry of measurements) {
     const weight = num(entry?.weight_kg, 0);
     if (!(weight > 0)) continue;
     const entryDay = dayKey(entry.date);
     if (!entryDay) continue;
-    const distance = Math.abs(daysBetween(entryDay, day));
+    const entryMs = dayMs(entryDay);
+    if (!Number.isFinite(entryMs)) continue;
+    const distance = Math.round(Math.abs(entryMs - targetMs) / DAY_MS);
     if (distance > BODYWEIGHT_LOOKBACK_DAYS) continue;
     if (!best || distance < best.distance) best = { weightKg: weight, distance, day: entryDay };
   }
@@ -149,7 +159,9 @@ export function workoutTotals(workout, context = {}) {
 
   const start = new Date(workout?.start_time);
   const end = new Date(workout?.end_time);
-  const durationMin = Number.isFinite(end - start) && end > start ? Math.round((end - start) / 60000) : null;
+  const startMs = start.getTime();
+  const endMs = end.getTime();
+  const durationMin = Number.isFinite(endMs - startMs) && endMs > startMs ? Math.round((endMs - startMs) / 60000) : null;
   const density = durationMin && durationMin > 0 && volume > 0 ? volume / durationMin : null;
 
   return {
