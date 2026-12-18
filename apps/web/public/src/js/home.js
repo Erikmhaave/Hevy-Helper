@@ -1,10 +1,10 @@
-import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, showToast, state } from './core.js';
+import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, isAllowedProfileImage, showToast, state } from './core.js';
 import { volumeChart, weekdayStrip, renderBarChart, SVG } from './charts.js';
 
 function applyBootstrap(data) {
   if (data.me) {
     $('username').textContent = data.me.username || 'Hevy user';
-    if (data.me.profilePic && /^https:\/\//.test(data.me.profilePic)) {
+    if (data.me.profilePic && isAllowedProfileImage(data.me.profilePic)) {
       $('avatar').src = data.me.profilePic;
       $('avatar').classList.remove('hidden');
       $('avatar-fallback').classList.add('hidden');

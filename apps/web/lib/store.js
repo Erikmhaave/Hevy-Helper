@@ -57,11 +57,17 @@ export class SecureFileStore {
   }
 
   #load() {
+    let raw;
     try {
-      const raw = fs.readFileSync(this.file, 'utf8');
+      raw = fs.readFileSync(this.file, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return {};
+      throw err;
+    }
+    try {
       return decryptJson(raw, this.secret);
-    } catch {
-      return {};
+    } catch (err) {
+      throw new Error(`Could not decrypt store ${this.file}: ${err?.message ?? 'invalid encrypted data'}`, { cause: err });
     }
   }
 
@@ -102,28 +108,24 @@ export class JsonCache {
     let raw;
     try {
       raw = fs.readFileSync(this.file, 'utf8');
-    } catch {
-      return {};
+    } catch (err) {
+      if (err?.code === 'ENOENT') return {};
+      throw err;
     }
     if (this.secret) {
       try {
         return decryptJson(raw, this.secret);
-      } catch {
-        const parsed = this.#parsePlain(raw);
-        if (parsed && (parsed.iv || parsed.v !== undefined)) return {};
-        return parsed;
+      } catch (err) {
+        throw new Error(`Could not decrypt cache ${this.file}; refusing to use plaintext or discard data: ${err?.message ?? 'invalid encrypted data'}`, { cause: err });
       }
     }
     return this.#parsePlain(raw);
   }
 
   #parsePlain(raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`Invalid cache data in ${this.file}`);
+    return parsed;
   }
 
   get(key) {

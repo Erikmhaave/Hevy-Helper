@@ -10,7 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
 const PORT = 4300 + Math.floor(Math.random() * 300);
 const BASE = `http://127.0.0.1:${PORT}`;
-const SECRET = 'e2e-secret';
+const SECRET = '0123456789abcdef0123456789abcdef';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hevy-e2e-'));
 
 class StubElement {
@@ -153,6 +153,7 @@ async function startServer() {
       HOST: '127.0.0.1',
       HEVY_CLIENT_ID: 'x',
       HEVY_CLIENT_SECRET: 'y',
+      HEVY_WRITE: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -175,7 +176,7 @@ function installFetch() {
   globalThis.fetch = (input, init = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     const absolute = url.startsWith('http') ? url : `${BASE}${url}`;
-    const headers = { ...(init.headers || {}), Cookie: 'hh_sid=sid-e2e' };
+    const headers = { 'X-Hevy-Helper-Request': '1', Origin: BASE, ...(init.headers || {}), Cookie: 'hh_sid=sid-e2e' };
     return realFetch(absolute, { ...init, headers });
   };
   return realFetch;
@@ -277,8 +278,44 @@ test('end-to-end: server plus every dashboard page renders with real payloads', 
   assert.equal(goals.hasGoals, true);
   assert.equal(goals.lifts[0].matched, true);
 
+  const missingCsrf = await realFetch(`${BASE}/api/goals`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Cookie: 'hh_sid=sid-e2e' },
+    body: JSON.stringify({ weeklySessionTarget: 5 }),
+  });
+  assert.equal(missingCsrf.status, 403);
+  const foreignOrigin = await fetch(`${BASE}/api/goals`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://attacker.invalid', 'Sec-Fetch-Site': 'cross-site' },
+    body: JSON.stringify({ weeklySessionTarget: 5 }),
+  });
+  assert.equal(foreignOrigin.status, 403);
+
+  const invalidDate = await fetch(`${BASE}/api/measurements`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date: '2025-02-30', weight_kg: 80 }),
+  });
+  assert.equal(invalidDate.status, 400);
+  const unknownMeasurement = await fetch(`${BASE}/api/measurements`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date: '2025-02-28', admin: true }),
+  });
+  assert.equal(unknownMeasurement.status, 400);
+  const invalidRoutine = await fetch(`${BASE}/api/routines`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'Invalid', exercises: [{ templateId: 'BENCH', sets: [{ reps: -1, weightKg: 80 }] }] }),
+  });
+  assert.equal(invalidRoutine.status, 400);
+  const logoutGet = await fetch(`${BASE}/auth/logout`);
+  assert.equal(logoutGet.status, 405);
+
   const report = await fetch(`${BASE}/api/report.html`);
   assert.equal(report.status, 200);
+  assert.match(report.headers.get('content-security-policy') ?? '', /form-action 'none'/);
+  assert.match(report.headers.get('content-security-policy') ?? '', /object-src 'none'/);
   const html = await report.text();
   assert.ok(html.includes('Hevy Helper training report'));
   assert.ok(html.includes('Weekly sets per muscle'));

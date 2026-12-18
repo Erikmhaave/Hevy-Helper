@@ -54,12 +54,11 @@ const config = {
   chatHistoryLimit: Number(process.env.CHAT_HISTORY_LIMIT || 80),
 };
 
-if (!config.sessionSecret) {
+if (config.sessionSecret.length < 32) {
   console.error(
-    'SESSION_SECRET is not set. Generate one with:\n' +
+    'SESSION_SECRET must contain at least 32 random characters. Generate one with:\n' +
       '  node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"\n' +
-      'and put it in apps/web/.env. Aborting — a random per-boot secret would lock you out ' +
-      'and make your saved sessions undecryptable after every restart.',
+      'and put it in apps/web/.env. Aborting — weak or missing secrets cannot protect saved sessions and data.',
   );
   process.exit(1);
 }
@@ -145,8 +144,8 @@ const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy':
-    "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-  ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
+    "default-src 'self'; img-src 'self' data: https://*.cloudfront.net; style-src 'self'; script-src 'self'; frame-src 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+  ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
 };
 
 function cookieFlags() {
@@ -155,7 +154,37 @@ function cookieFlags() {
 
 function isCrossSiteNavigation(req) {
   const site = req.headers['sec-fetch-site'];
-  return !!site && site !== 'same-origin' && site !== 'same-site' && site !== 'none';
+  return !!site && site !== 'same-origin' && site !== 'none';
+}
+
+function isLoopbackHostname(hostname) {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+}
+
+function isAllowedOrigin(origin) {
+  try {
+    const expected = new URL(config.redirectUri);
+    const actual = new URL(origin);
+    if (actual.origin === expected.origin) return true;
+    const expectedPort = expected.port || (expected.protocol === 'https:' ? '443' : '80');
+    const actualPort = actual.port || (actual.protocol === 'https:' ? '443' : '80');
+    return isLoopbackHostname(expected.hostname) && isLoopbackHostname(actual.hostname) && expected.protocol === actual.protocol && expectedPort === actualPort;
+  } catch {
+    return false;
+  }
+}
+
+function hasValidCsrfProtection(req) {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method ?? '')) return true;
+  if (req.headers['x-hevy-helper-request'] !== '1' || isCrossSiteNavigation(req)) return false;
+  const origin = req.headers.origin;
+  return !origin || isAllowedOrigin(origin);
+}
+
+function rejectInvalidCsrf(req, res) {
+  if (hasValidCsrfProtection(req)) return false;
+  sendJson(res, 403, { error: 'Invalid or missing request origin protection' });
+  return true;
 }
 
 function sendJson(res, status, obj, headers = {}) {
@@ -794,6 +823,41 @@ function handleUserInfo(req, res, session) {
   });
 }
 
+function isPlainRecord(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isCalendarDay(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function numberInRange(value, min, max, integer = false) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= min && number <= max && (!integer || Number.isInteger(number));
+}
+
+const MEASUREMENT_LIMITS = {
+  weight_kg: [1, 500],
+  fat_percent: [1, 70],
+  neck_cm: [1, 100],
+  shoulders_cm: [1, 300],
+  chest_cm: [1, 300],
+  left_bicep_cm: [1, 150],
+  right_bicep_cm: [1, 150],
+  left_forearm_cm: [1, 150],
+  right_forearm_cm: [1, 150],
+  waist_cm: [1, 300],
+  hips_cm: [1, 300],
+  left_thigh_cm: [1, 250],
+  right_thigh_cm: [1, 250],
+  left_calf_cm: [1, 200],
+  right_calf_cm: [1, 200],
+};
+
+const ROUTINE_SET_TYPES = new Set(['normal', 'warmup', 'dropset', 'failure']);
+
 const routes = {
   'POST /api/analyze/verify': (req, res, session) => handleVerifyKey(req, res, session),
   'POST /api/analyze': (req, res, session) => handleAnalyze(req, res, session),
@@ -1043,8 +1107,9 @@ const routes = {
 
   'POST /api/key': async (req, res, session) => {
     const body = await readBody(req);
+    if (!isPlainRecord(body)) return sendJson(res, 400, { error: 'JSON body must be an object' });
     const key = String(body.key ?? '').trim();
-    if (!key) return sendJson(res, 400, { error: 'Key is required' });
+    if (!key || key.length > 512) return sendJson(res, 400, { error: 'A key between 1 and 512 characters is required' });
     session.mistralKey = key;
     sessions.set(session.sid, session);
     sendJson(res, 200, { ok: true, keyInSession: true });
@@ -1097,27 +1162,45 @@ const routes = {
       return sendJson(res, 403, { error: 'Write access is disabled. Set HEVY_WRITE=1 and add the modify-body-measurement scope.' });
     }
     const body = await readBody(req);
+    if (!isPlainRecord(body)) return sendJson(res, 400, { error: 'JSON body must be an object' });
     const date = String(body.date ?? todayKey());
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendJson(res, 400, { error: 'date must be YYYY-MM-DD' });
+    if (!isCalendarDay(date)) return sendJson(res, 400, { error: 'date must be a valid YYYY-MM-DD date' });
     const measurement = { date };
     for (const [field, value] of Object.entries(body)) {
       if (field === 'date') continue;
-      const number = Number(value);
-      if (Number.isFinite(number) && number > 0) measurement[field] = number;
+      const limits = MEASUREMENT_LIMITS[field];
+      if (!limits) return sendJson(res, 400, { error: `Unknown measurement field: ${field}` });
+      if (!numberInRange(value, limits[0], limits[1])) {
+        return sendJson(res, 400, { error: `${field} must be between ${limits[0]} and ${limits[1]}` });
+      }
+      measurement[field] = Number(value);
     }
     if (Object.keys(measurement).length < 2) return sendJson(res, 400, { error: 'Provide at least one measurement value' });
     const client = makeClient(session);
     try {
       const result = await client.createBodyMeasurement(measurement);
+      let saved = measurement;
+      let cacheWarning = '';
+      try {
+        const refreshed = await client.getBodyMeasurement(date);
+        const candidate = refreshed?.body_measurement ?? refreshed?.measurement ?? refreshed;
+        if (!isPlainRecord(candidate) || !candidate.date) throw new Error('Invalid measurement response');
+        saved = candidate;
+      } catch {
+        cacheWarning = 'Measurement saved in Hevy, but the local cache could not be refreshed. Sync again.';
+      }
       const cached = getCached(session);
-      if (cached) {
-        const measurements = [measurement, ...(cached.measurements ?? []).filter((entry) => dayKey(entry.date) !== date)].sort(
+      if (cached && !cacheWarning) {
+        const measurements = [saved, ...(cached.measurements ?? []).filter((entry) => dayKey(entry.date) !== date)].sort(
           (a, b) => String(b.date).localeCompare(String(a.date)),
         );
-        setCached(session, { ...cached, measurements, syncedAt: cached.syncedAt });
+        setCached(session, { ...cached, measurements, measurementsSyncedAt: new Date().toISOString(), syncedAt: cached.syncedAt });
+        invalidateDerived(userKey(session));
+      } else if (cached) {
+        setCached(session, { ...cached, measurementsSyncedAt: null });
         invalidateDerived(userKey(session));
       }
-      sendJson(res, 200, { ok: true, measurement, upstream: result ?? null });
+      sendJson(res, 200, { ok: true, measurement: saved, upstream: result ?? null, cacheWarning: cacheWarning || null });
     } catch (err) {
       sendJson(res, err.code === 'missing_scope' ? 403 : 502, {
         error: err.code === 'missing_scope' ? 'The OAuth app needs the modify-body-measurement scope for this.' : err.message,
@@ -1130,41 +1213,55 @@ const routes = {
       return sendJson(res, 403, { error: 'Write access is disabled. Set HEVY_WRITE=1 and add the modify-routine scope.' });
     }
     const cached = getCached(session);
+    if (!cached?.templates?.length) return sendJson(res, 409, { error: 'Sync exercise templates before creating a routine' });
     const body = await readBody(req);
-    const title = String(body.title ?? '').trim().slice(0, 80);
-    if (!title) return sendJson(res, 400, { error: 'title is required' });
-    const payload = {
-      title,
-      notes: String(body.notes ?? '').slice(0, 500),
-      exercises: (Array.isArray(body.exercises) ? body.exercises : []).slice(0, 30).map((exercise) => ({
-        exercise_template_id: String(exercise.templateId ?? exercise.exercise_template_id ?? ''),
-        rest_seconds: Number(exercise.restSeconds ?? 90),
-        notes: String(exercise.notes ?? '').slice(0, 300),
-        sets: (Array.isArray(exercise.sets) ? exercise.sets : []).slice(0, 10).map((set) => ({
-          type: set.type ?? 'normal',
-          weight_kg: Number(set.weightKg ?? set.weight_kg) || 0,
-          reps: Number(set.reps) || 8,
-        })),
-      })).filter((exercise) => exercise.exercise_template_id && exercise.sets.length),
-    };
-    if (!payload.exercises.length) return sendJson(res, 400, { error: 'At least one exercise with a Hevy template id is required' });
-    if (cached?.templates?.length) {
-      const known = new Set(cached.templates.map((template) => template.id));
-      const unknown = payload.exercises.filter((exercise) => !known.has(exercise.exercise_template_id));
-      if (unknown.length) {
-        return sendJson(res, 400, {
-          error: 'Unknown exercise template id(s)',
-          unknown: unknown.map((exercise) => exercise.exercise_template_id).slice(0, 8),
-        });
+    if (!isPlainRecord(body)) return sendJson(res, 400, { error: 'JSON body must be an object' });
+    const title = String(body.title ?? '').trim();
+    const notes = String(body.notes ?? '');
+    if (!title || title.length > 80) return sendJson(res, 400, { error: 'title is required and must be at most 80 characters' });
+    if (notes.length > 500) return sendJson(res, 400, { error: 'notes must be at most 500 characters' });
+    if (!Array.isArray(body.exercises) || body.exercises.length < 1 || body.exercises.length > 30) {
+      return sendJson(res, 400, { error: 'Provide between 1 and 30 exercises' });
+    }
+    const known = new Set(cached.templates.map((template) => template.id));
+    const exercises = [];
+    for (const exercise of body.exercises) {
+      if (!isPlainRecord(exercise)) return sendJson(res, 400, { error: 'Each exercise must be an object' });
+      const templateId = String(exercise.templateId ?? exercise.exercise_template_id ?? '');
+      if (!known.has(templateId)) return sendJson(res, 400, { error: `Unknown exercise template id: ${templateId}` });
+      const exerciseNotes = String(exercise.notes ?? '');
+      if (exerciseNotes.length > 300) return sendJson(res, 400, { error: 'Exercise notes must be at most 300 characters' });
+      if (!numberInRange(exercise.restSeconds ?? 90, 0, 3600, true)) {
+        return sendJson(res, 400, { error: 'restSeconds must be an integer between 0 and 3600' });
       }
+      if (!Array.isArray(exercise.sets) || exercise.sets.length < 1 || exercise.sets.length > 10) {
+        return sendJson(res, 400, { error: 'Each exercise needs between 1 and 10 sets' });
+      }
+      const sets = [];
+      for (const set of exercise.sets) {
+        if (!isPlainRecord(set)) return sendJson(res, 400, { error: 'Each set must be an object' });
+        const type = String(set.type ?? 'normal');
+        if (!ROUTINE_SET_TYPES.has(type)) return sendJson(res, 400, { error: `Invalid set type: ${type}` });
+        if (!numberInRange(set.weightKg ?? set.weight_kg ?? 0, 0, 1000)) {
+          return sendJson(res, 400, { error: 'Set weight must be between 0 and 1000 kg' });
+        }
+        if (!numberInRange(set.reps ?? 8, 1, 100, true)) {
+          return sendJson(res, 400, { error: 'Set reps must be an integer between 1 and 100' });
+        }
+        sets.push({ type, weight_kg: Number(set.weightKg ?? set.weight_kg ?? 0), reps: Number(set.reps ?? 8) });
+      }
+      exercises.push({
+        exercise_template_id: templateId,
+        rest_seconds: Number(exercise.restSeconds ?? 90),
+        notes: exerciseNotes,
+        sets,
+      });
     }
     const client = makeClient(session);
     try {
-      const result = await client.createRoutine({ routine: payload });
-      if (cached) {
-        setCached(session, { ...cached, routinesSyncedAt: null });
-        invalidateDerived(userKey(session));
-      }
+      const result = await client.createRoutine({ routine: { title, notes, exercises } });
+      setCached(session, { ...cached, routinesSyncedAt: null });
+      invalidateDerived(userKey(session));
       sendJson(res, 200, { ok: true, routine: result ?? null });
     } catch (err) {
       sendJson(res, err.code === 'missing_scope' ? 403 : 502, {
@@ -1312,22 +1409,31 @@ const server = http.createServer(async (req, res) => {
         });
         return res.end();
       }
-      session.tokens = {
-        access_token: tokens.access_token,
-        refresh_token: tokens.refresh_token,
-        expires_at: Date.now() + (tokens.expires_in ?? 3600) * 1000,
-        user_id: tokens.user_id,
-        username: tokens.username,
-        profile_pic: tokens.profile_pic ?? null,
-        weight_unit: tokens.weight_unit ?? null,
-      };
-      delete session.state;
-      sessions.set(session.sid, session);
-      res.writeHead(302, { Location: '/', ...SECURITY_HEADERS });
+      const authenticatedSid = crypto.randomUUID();
+      sessions.delete(session.sid);
+      sessions.set(authenticatedSid, {
+        tokens: {
+          access_token: tokens.access_token,
+          refresh_token: tokens.refresh_token,
+          expires_at: Date.now() + (tokens.expires_in ?? 3600) * 1000,
+          user_id: tokens.user_id,
+          username: tokens.username,
+          profile_pic: tokens.profile_pic ?? null,
+          weight_unit: tokens.weight_unit ?? null,
+        },
+        createdAt: Date.now(),
+      });
+      res.writeHead(302, {
+        Location: '/',
+        'Set-Cookie': `hh_sid=${authenticatedSid}; ${cookieFlags()}; Max-Age=${SESSION_MAX_AGE_MS / 1000}`,
+        ...SECURITY_HEADERS,
+      });
       return res.end();
     }
 
     if (pathName === '/auth/logout') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+      if (rejectInvalidCsrf(req, res)) return;
       const session = getSession(req);
       if (session) sessions.delete(session.sid);
       res.writeHead(302, {
@@ -1343,6 +1449,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathName.startsWith('/api/')) {
       if (!authed) return sendJson(res, 401, { error: 'Not logged in' });
+      if (rejectInvalidCsrf(req, res)) return;
       const key = `${req.method} ${pathName}`;
       const handler = routes[key];
       if (handler) return await handler(req, res, session, url);
@@ -1351,7 +1458,7 @@ const server = http.createServer(async (req, res) => {
 
     const filePath = pathName === '/' ? '/index.html' : pathName;
     const resolved = path.normalize(path.join(PUBLIC_DIR, filePath));
-    if (!resolved.startsWith(PUBLIC_DIR)) {
+    if (resolved !== PUBLIC_DIR && !resolved.startsWith(`${PUBLIC_DIR}${path.sep}`)) {
       res.writeHead(403);
       return res.end('Forbidden');
     }

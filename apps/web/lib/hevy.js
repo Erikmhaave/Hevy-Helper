@@ -145,19 +145,20 @@ export class HevyClient {
       body: body ? JSON.stringify(body) : undefined,
     });
 
+    const canRetry = method === 'GET';
     if (res.status === 429) {
-      if (retry >= RATE_LIMIT_MAX_RETRIES) {
+      if (!canRetry || retry >= RATE_LIMIT_MAX_RETRIES) {
         throw new Error('Hevy rate limit hit (1,000 requests / 5 min per IP) — please wait a few minutes and sync again');
       }
       const jitter = 5_000 + Math.floor(Math.random() * 10_000);
       await sleep(RATE_LIMIT_WINDOW_MS + jitter);
       return this.request(pathname, { method, query, body, retry: retry + 1, scope });
     }
-    if (res.status === 401 && retry < 2) {
+    if (res.status === 401 && canRetry && retry < 2) {
       await this.#refresh();
       return this.request(pathname, { method, query, body, retry: retry + 1, scope });
     }
-    if (res.status >= 500 && retry < 2) {
+    if (res.status >= 500 && canRetry && retry < 2) {
       await sleep(2000 * (retry + 1));
       return this.request(pathname, { method, query, body, retry: retry + 1, scope });
     }

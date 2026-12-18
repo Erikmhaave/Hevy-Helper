@@ -61,7 +61,7 @@
             <img id="avatar" class="avatar hidden" alt="" />
             <span id="username"></span>
           </div>
-          <a class="btn btn-ghost btn-block" href="/auth/logout">Log out</a>
+          <button class="btn btn-ghost btn-block" id="logout-btn" type="button">Log out</button>
         </div>
       </aside>
 
@@ -384,7 +384,7 @@
                 <button class="btn btn-ghost" id="test-key-btn" type="button">Test</button>
               </div>
               <label class="fineprint checkbox-row">
-                <input type="checkbox" id="key-in-session" /> Keep the key in this server session (encrypted, never logged) instead of localStorage
+                <input type="checkbox" id="key-in-session" /> Keep the key in this server session (encrypted, never logged) instead of localStorage; applies on Test or Send
               </label>
               <p class="fineprint">The key is sent only with each chat request.</p>
               <p class="fineprint" id="key-status"></p>

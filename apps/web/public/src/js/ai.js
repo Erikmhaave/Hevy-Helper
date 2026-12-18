@@ -1,7 +1,12 @@
-import { $, api, escapeHtml, fmtDateTime, showToast } from './core.js';
+import { $, api, escapeHtml, fmtDateTime, requestHeaders, showToast } from './core.js';
 import { renderMarkdown } from './markdown.js';
 
 let chatHistory = [];
+let serverKeyAvailable = false;
+
+export function setServerKeyAvailable(value) {
+  serverKeyAvailable = !!value;
+}
 
 function setAiStatus(message) {
   $('ai-status').textContent = message;
@@ -87,7 +92,7 @@ export async function testKey() {
   const key = $('mistral-key').value.trim();
   const status = $('key-status');
   const button = $('test-key-btn');
-  if (!key) {
+  if (!key && !serverKeyAvailable) {
     status.className = 'fineprint key-bad';
     status.textContent = 'Paste your Mistral API key first.';
     return;
@@ -96,7 +101,10 @@ export async function testKey() {
   status.className = 'fineprint';
   status.textContent = 'Checking key against the Mistral API…';
   try {
-    const res = await fetch('/api/analyze/verify', { method: 'POST', headers: { Authorization: `Bearer ${key}` } });
+    await storeKeyIfRequested(key);
+    const headers = requestHeaders();
+    if (key) headers.Authorization = `Bearer ${key}`;
+    const res = await fetch('/api/analyze/verify', { method: 'POST', headers });
     const data = await res.json().catch(() => ({}));
     if (data.ok) {
       const sample = (data.sample ?? []).slice(0, 3).join(', ');
@@ -117,34 +125,49 @@ export async function testKey() {
 async function storeKeyIfRequested(key) {
   const inSession = $('key-in-session').checked;
   if (inSession) {
-    localStorage.removeItem('hh_mistral_key');
-    await fetch('/api/key', {
+    if (!key && serverKeyAvailable) return;
+    const res = await fetch('/api/key', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: requestHeaders(),
       body: JSON.stringify({ key }),
-    }).catch(() => {});
-  } else {
-    localStorage.setItem('hh_mistral_key', key);
-    await fetch('/api/key', { method: 'DELETE' }).catch(() => {});
+    });
+    if (!res.ok) throw new Error('Could not save the key in the server session');
+    serverKeyAvailable = true;
+    localStorage.removeItem('hh_mistral_key');
+    return;
   }
+  if (!key) throw new Error('Enter your Mistral API key first');
+  const res = await fetch('/api/key', { method: 'DELETE', headers: requestHeaders() });
+  if (!res.ok) throw new Error('Could not remove the key from the server session');
+  serverKeyAvailable = false;
+  localStorage.setItem('hh_mistral_key', key);
 }
 
 export async function newChat() {
-  chatHistory = [];
-  $('chat-log').innerHTML = '';
-  setAiStatus('');
-  await fetch('/api/chat', { method: 'DELETE' }).catch(() => {});
-  $('ai-prompt').focus();
+  try {
+    const res = await fetch('/api/chat', { method: 'DELETE', headers: requestHeaders() });
+    if (!res.ok) throw new Error('Could not clear the saved conversation');
+    chatHistory = [];
+    $('chat-log').innerHTML = '';
+    setAiStatus('');
+    $('ai-prompt').focus();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
 }
 
 export async function sendChat() {
   const key = $('mistral-key').value.trim();
   const model = $('mistral-model').value.trim();
   const prompt = $('ai-prompt').value.trim();
-  if (!key) return setAiStatus('Enter your Mistral API key first (API key section above).');
+  if (!key && !serverKeyAvailable) return setAiStatus('Enter your Mistral API key first (API key section above).');
   if (!prompt) return setAiStatus('Type a message first.');
   localStorage.setItem('hh_mistral_model', model);
-  await storeKeyIfRequested(key);
+  try {
+    await storeKeyIfRequested(key);
+  } catch (err) {
+    return setAiStatus(err.message);
+  }
   const button = $('analyze-btn');
   const input = $('ai-prompt');
   button.disabled = true;
@@ -169,9 +192,11 @@ export async function sendChat() {
     });
   };
   try {
+    const headers = requestHeaders();
+    if (key) headers.Authorization = `Bearer ${key}`;
     const res = await fetch('/api/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      headers,
       body: JSON.stringify({ messages: chatHistory, model }),
     });
     if (!res.ok) {

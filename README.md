@@ -224,10 +224,16 @@ npm run check   # syntax check every module, then type-check the backend
 - Binds to `127.0.0.1` by default (override with `HOST`, e.g. the Docker image sets `HOST=0.0.0.0`). If you
   expose it to a network, put it behind a TLS-terminating reverse proxy — the app has no TLS of its own.
 - Session cookie is `HttpOnly`, `SameSite=Lax`; Hevy tokens, goals and chats are AES-256-GCM encrypted at
-  rest (key derived from `SESSION_SECRET`); the Hevy client secret never leaves the server.
-- The OAuth `state` parameter is validated on callback; the webhook verifies `Hevy-Signature` with a
-  constant-time comparison before parsing the body.
-- The CSP allows only same-origin scripts and styles; all rendered user content is escaped.
+  rest (key derived from `SESSION_SECRET`, which must contain at least 32 random characters); the Hevy
+  client secret never leaves the server. Corrupt stores or wrong keys fail closed instead of being
+  silently replaced or downgraded to plaintext.
+- The OAuth `state` parameter is validated on callback and the session ID rotates after login. The
+  webhook verifies `Hevy-Signature` with a constant-time comparison before parsing the body.
+- State-changing API requests require the `X-Hevy-Helper-Request: 1` header and same-origin protection;
+  logout is POST-only. API clients must send this header on POST, PUT, PATCH and DELETE requests.
+- The CSP allows only same-origin scripts and styles, restricts images to same-origin/data/Hevy's
+  CloudFront host, and blocks frames, objects and form submissions. Rendered user text and Markdown are escaped.
+- The Docker image runs as the unprivileged `node` user and includes a loopback health check.
 
 ## Honest limitations
 

@@ -1,15 +1,19 @@
 import { escapeHtml } from './core.js';
 
 function renderInline(text) {
-  let out = String(text ?? '').replace(/`([^`\n]+)`/g, (_, code) => `<code>${escapeHtml(code)}</code>`);
+  const tokens = [];
+  const stash = (html) => `\uE000${tokens.push(html) - 1}\uE001`;
+  let out = String(text ?? '');
+  out = out.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
   out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
     const safe = /^https?:\/\//i.test(href) ? href : '#';
-    return `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    return stash(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
   });
+  out = escapeHtml(out);
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1<em>$2</em>');
   out = out.replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, '$1<em>$2</em>');
-  return out;
+  return out.replace(/\uE000(\d+)\uE001/g, (_, index) => tokens[Number(index)] ?? '');
 }
 
 function isTableSeparator(line) {

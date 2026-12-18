@@ -100,8 +100,21 @@ export function showToast(message, kind = 'info') {
   }, 4200);
 }
 
+export function requestHeaders(headers = {}) {
+  return { 'Content-Type': 'application/json', 'X-Hevy-Helper-Request': '1', ...headers };
+}
+
+export function isAllowedProfileImage(value) {
+  try {
+    const url = new URL(String(value));
+    return url.protocol === 'https:' && /(^|\.)cloudfront\.net$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function api(path, options = {}) {
-  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const res = await fetch(path, { ...options, headers: requestHeaders(options.headers) });
   if (res.status === 401) {
     showLogin();
     throw new Error('Not logged in');

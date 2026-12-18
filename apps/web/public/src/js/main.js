@@ -1,4 +1,4 @@
-import { $, api, renderUnitButton, setUnit, showLogin, showToast, state } from './core.js';
+import { $, api, isAllowedProfileImage, renderUnitButton, requestHeaders, setUnit, showLogin, showToast, state } from './core.js';
 import { fillGoalForm, loadHome, loadRecords, renderGoals, renderLiftGoalRows, renderStats, setSyncStatus } from './home.js';
 import { loadExerciseBrowser, renderExerciseCards } from './exercises.js';
 import { loadWorkouts } from './history.js';
@@ -6,7 +6,7 @@ import { loadToday } from './today.js';
 import { loadBalance } from './balance.js';
 import { loadMeasurements, renderFieldStats, renderMeasurementChart } from './measurements.js';
 import { loadProgress, renderProgressCompare } from './progress.js';
-import { loadAiPreview, newChat, sendChat, testKey } from './ai.js';
+import { loadAiPreview, newChat, sendChat, setServerKeyAvailable, testKey } from './ai.js';
 
 const PAGES = ['home', 'today', 'history', 'exercises', 'balance', 'measurements', 'progress', 'records', 'ai'];
 
@@ -128,6 +128,15 @@ function bindEvents() {
   window.addEventListener('hashchange', () => showPage(location.hash.replace('#', '')));
 
   $('sync-btn').addEventListener('click', sync);
+  $('logout-btn').addEventListener('click', async () => {
+    try {
+      const res = await fetch('/auth/logout', { method: 'POST', headers: requestHeaders() });
+      if (!res.ok) throw new Error(`Logout failed (${res.status})`);
+      location.reload();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
 
   $('goals-toggle').addEventListener('click', async () => {
     const form = $('goals-form');
@@ -254,9 +263,6 @@ async function init() {
     modelSelect.value = savedModel;
   }
   modelSelect.addEventListener('change', () => localStorage.setItem('hh_mistral_model', modelSelect.value));
-  $('key-in-session').addEventListener('change', () => {
-    if (!$('key-in-session').checked) localStorage.setItem('hh_mistral_key', $('mistral-key').value.trim());
-  });
 
   bindEvents();
 
@@ -268,13 +274,14 @@ async function init() {
     return;
   }
   $('username').textContent = me.username || 'Hevy user';
-  if (me.profilePic && /^https:\/\//.test(me.profilePic)) {
+  if (me.profilePic && isAllowedProfileImage(me.profilePic)) {
     $('avatar').src = me.profilePic;
     $('avatar').classList.remove('hidden');
     $('avatar-fallback').classList.add('hidden');
   }
   if (me.features) {
     $('key-in-session').checked = !!me.features.keyInSession;
+    setServerKeyAvailable(!!me.features.keyInSession);
     if (me.features.units === 'lb' && !localStorage.getItem('hh_unit')) setUnit('lb', { silent: true });
     if (!me.features.writeEnabled) {
       const note = $('composition-note');
