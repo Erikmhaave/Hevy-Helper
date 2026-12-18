@@ -39,7 +39,16 @@ function axisTitles({ PL, PT, iw, ih, H, yLabel, xLabel }) {
 export function renderLineChart(
   el,
   points,
-  { color = SVG.accent, yLabel = '', xLabel = 'Date', format = (value) => fmtNum(value), projection = null, label = 'Trend chart' } = {},
+  {
+    color = SVG.accent,
+    yLabel = '',
+    xLabel = 'Date',
+    format = (value) => fmtNum(value),
+    projection = null,
+    projectionDays = 84,
+    projectionLabel = 'Projection',
+    label = 'Trend chart',
+  } = {},
 ) {
   if (!el) return;
   const data = downsamplePoints((points ?? []).filter((point) => Number.isFinite(Number(point.value))), 120);
@@ -57,15 +66,29 @@ export function renderLineChart(
   const PB = 30;
   const iw = W - PL - PR;
   const ih = H - PT - PB;
+  const hasProjection = projection != null && Number.isFinite(Number(projection));
   const values = data.map((point) => Number(point.value));
-  if (projection != null) values.push(Number(projection));
+  if (hasProjection) values.push(Number(projection));
   const min = Math.min(...values);
   const max = Math.max(...values);
   const pad = Math.max(0.5, (max - min) * 0.1);
   const low = min - pad;
   const high = max + pad;
-  const slots = data.length - 1 + (projection != null ? 4 : 0);
-  const sx = (index) => PL + (index / Math.max(1, slots)) * iw;
+  const timestamps = data.map((point) => Date.parse(String(point.date ?? '')));
+  const hasTimes = timestamps.every((time) => Number.isFinite(time));
+  const firstTime = hasTimes ? timestamps[0] : 0;
+  const lastTime = hasTimes ? timestamps[timestamps.length - 1] : data.length - 1;
+  const projectionOffset = hasTimes ? Math.max(1, Number(projectionDays) || 84) * 86_400_000 : 4;
+  const domainEnd = lastTime + (hasProjection ? projectionOffset : 0);
+  const sx = (index) => {
+    if (!hasTimes) {
+      const slots = data.length - 1 + (hasProjection ? 4 : 0);
+      return PL + (index / Math.max(1, slots)) * iw;
+    }
+    return PL + ((timestamps[index] - firstTime) / Math.max(1, domainEnd - firstTime)) * iw;
+  };
+  const lastX = sx(data.length - 1);
+  const projectionX = hasProjection ? PL + iw : lastX;
   const sy = (value) => PT + ih - ((value - low) / (high - low)) * ih;
   const line = data.map((point, index) => `${sx(index).toFixed(1)},${sy(Number(point.value)).toFixed(1)}`).join(' ');
   const dots = data
@@ -74,18 +97,18 @@ export function renderLineChart(
         `<circle class="chart-dot" cx="${sx(index).toFixed(1)}" cy="${sy(Number(point.value)).toFixed(1)}" r="3.5" fill="${color}"><title>${escapeHtml(point.date ?? '')}: ${escapeHtml(format(Number(point.value)))}</title></circle>`,
     )
     .join('');
-  const projectionLine =
-    projection != null
-      ? `<line x1="${sx(data.length - 1).toFixed(1)}" y1="${sy(Number(data[data.length - 1].value)).toFixed(1)}" x2="${sx(data.length - 1 + 4).toFixed(1)}" y2="${sy(Number(projection)).toFixed(1)}" stroke="${SVG.amber}" stroke-width="2" stroke-dasharray="5 4"/>`
-      : '';
-  setChartLabel(el, `${label}: ${data.length} points from ${format(Number(data[0].value))} to ${format(Number(data[data.length - 1].value))}`);
+  const projectionLine = hasProjection
+    ? `<line x1="${lastX.toFixed(1)}" y1="${sy(Number(data[data.length - 1].value)).toFixed(1)}" x2="${projectionX.toFixed(1)}" y2="${sy(Number(projection)).toFixed(1)}" stroke="${SVG.amber}" stroke-width="2" stroke-dasharray="5 4"/>`
+    : '';
+  setChartLabel(el, `${label}: ${data.length} points from ${data[0].date ?? ''} to ${data[data.length - 1].date ?? ''}, ${format(Number(data[0].value))} to ${format(Number(data[data.length - 1].value))}`);
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
     ${svgGrid({ W, PL, PR, PT, ih, label: (tick) => format(low + tick * (high - low)) })}
     <polyline points="${line}" fill="none" stroke="${color}" stroke-width="2"/>
     ${projectionLine}
     ${dots}
     <text x="${PL}" y="${H - 16}" font-size="10" fill="${SVG.label}">${escapeHtml(data[0].date ?? '')}</text>
-    <text x="${W - PR}" y="${H - 16}" font-size="10" fill="${SVG.label}" text-anchor="end">${escapeHtml(data[data.length - 1].date ?? '')}</text>
+    <text x="${lastX.toFixed(1)}" y="${H - 16}" font-size="10" fill="${SVG.label}" text-anchor="${hasProjection ? 'middle' : 'end'}">${escapeHtml(data[data.length - 1].date ?? '')}</text>
+    ${hasProjection ? `<text x="${W - PR}" y="${H - 16}" font-size="10" fill="${SVG.amber}" text-anchor="end">${escapeHtml(projectionLabel)}</text>` : ''}
     ${axisTitles({ PL, PT, iw, ih, H, yLabel, xLabel })}
   </svg>`;
 }

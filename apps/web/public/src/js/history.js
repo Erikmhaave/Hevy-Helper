@@ -32,7 +32,7 @@ export async function loadWorkouts() {
     el.innerHTML = data.workouts
       .map(
         (workout, index) => `<div class="workout-item">
-        <div class="workout-head" role="button" tabindex="0" aria-label="Toggle workout details">
+        <div class="workout-head" role="button" tabindex="0" aria-label="Toggle workout details" aria-expanded="false">
           <span class="workout-title">${escapeHtml(workout.title || 'Workout')}</span>
           <span class="workout-summary">${workout.stats.sets} sets · ${fmtVolume(workout.stats.volumeKg)}${workout.stats.durationMin ? ` · ${fmtHours(workout.stats.durationMin)}` : ''}${workout.stats.avgRpe ? ` · RPE ${workout.stats.avgRpe}` : ''}${workout.stats.cardioMinutes ? ` · ${workout.stats.cardioMinutes}m cardio` : ''}</span>
           <span class="workout-date">${fmtDateTime(workout.start_time)}</span>
@@ -46,6 +46,7 @@ export async function loadWorkouts() {
       const toggle = () => {
         const card = head.parentElement;
         const open = card.classList.toggle('open');
+        head.setAttribute('aria-expanded', String(open));
         const detail = card.querySelector('.workout-detail');
         if (open && detail.dataset.loaded !== '1') {
           detail.innerHTML = renderWorkoutDetail(data.workouts[index]);
@@ -76,7 +77,7 @@ function renderWorkoutDetail(workout) {
           (set, index) => `<tr>
             <td>${index + 1}</td>
             <td>${set.type !== 'normal' ? `<span class="set-type">${escapeHtml(set.type)}</span>` : ''}</td>
-            <td>${set.weight_kg ? fmtWeight(set.weight_kg) : set.duration_seconds ? `${Math.round(set.duration_seconds / 60)} min` : set.distance_meters ? `${fmtNum(set.distance_meters, 0)} m` : '—'}</td>
+            <td>${set.weight_kg != null && set.weight_kg !== '' ? fmtWeight(set.weight_kg) : set.duration_seconds != null ? `${fmtNum(set.duration_seconds / 60, 1)} min` : set.distance_meters != null ? `${fmtNum(set.distance_meters, 0)} m` : '—'}</td>
             <td>${set.reps ?? '—'}</td>
             <td>${rpeCell(set.rpe)}</td>
           </tr>`,

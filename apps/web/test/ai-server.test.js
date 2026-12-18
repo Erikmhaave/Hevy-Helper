@@ -139,6 +139,11 @@ async function createHarness(t, responder, options = {}) {
   const upstream = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
+    if (req.url === '/v1/models' && options.models) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: options.models.map((id) => ({ id })) }));
+      return;
+    }
     if (req.url !== '/v1/chat/completions') {
       res.writeHead(404).end();
       return;
@@ -318,4 +323,39 @@ test('server serializes conversation mutations and analysis per account', async 
   const first = await firstPromise;
   assert.equal(first.status, 200);
   assert.equal(harness.requests.length, 1);
+});
+
+test('server returns validated dynamic model ids for the active key', async (t) => {
+  const harness = await createHarness(t, () => contentEvent('Done'), {
+    models: ['model-b', 'model-a', 'bad id', 'model-a', 'x'.repeat(129)],
+  });
+  const response = await harness.api('/api/analyze/verify', { method: 'POST', body: '{}' });
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  assert.equal(payload.models, 2);
+  assert.deepEqual(payload.modelIds, ['model-b', 'model-a']);
+  assert.deepEqual(payload.sample, ['model-b', 'model-a']);
+});
+
+test('server records a disconnected client as cancelled rather than failed', async (t) => {
+  const harness = await createHarness(t, () => ({ sse: contentEvent('Done'), delay: 1000 }));
+  const controller = new AbortController();
+  const response = harness.api('/api/analyze', {
+    method: 'POST',
+    body: JSON.stringify({ message: 'Question', model: 'test-model' }),
+    signal: controller.signal,
+  });
+  await waitFor(() => harness.requests.length === 1, 'cancellable upstream request');
+  controller.abort();
+  await assert.rejects(response, (err) => err.name === 'AbortError');
+  await waitFor(async () => {
+    const chat = await harness.chat();
+    return chat.messages.at(-1)?.cancelled === true;
+  }, 'cancelled chat persistence');
+  const chat = await harness.chat();
+  const answer = chat.messages.at(-1);
+  assert.equal(answer.cancelled, true);
+  assert.equal(answer.error, undefined);
+  assert.equal(answer.meta.finishReason, 'cancelled');
 });

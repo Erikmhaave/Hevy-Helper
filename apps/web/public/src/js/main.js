@@ -1,12 +1,12 @@
-import { $, api, isAllowedProfileImage, renderUnitButton, requestHeaders, setUnit, showLogin, showToast, state } from './core.js';
-import { fillGoalForm, loadHome, loadRecords, renderGoals, renderLiftGoalRows, renderStats, setSyncStatus } from './home.js';
+import { $, api, fromDisplay, isAllowedProfileImage, renderUnitButton, requestHeaders, setUnit, showLogin, showToast, state } from './core.js';
+import { fillGoalForm, goalFormPayload, handleGoalUnitChange, loadHome, loadRecords, renderGoals, renderLiftGoalRows, renderStats, setSyncStatus, updateGoalUnitLabels } from './home.js';
 import { loadExerciseBrowser, renderExerciseCards } from './exercises.js';
 import { loadWorkouts } from './history.js';
 import { loadToday } from './today.js';
 import { loadBalance } from './balance.js';
 import { loadMeasurements, renderFieldStats, renderMeasurementChart } from './measurements.js';
 import { loadProgress, renderProgressCompare } from './progress.js';
-import { loadAiPreview, newChat, sendChat, setServerKeyAvailable, testKey } from './ai.js';
+import { ensureModelOption, loadAiPreview, newChat, sendChat, setServerKeyAvailable, stopChat, testKey } from './ai.js';
 
 const PAGES = ['home', 'today', 'history', 'exercises', 'balance', 'measurements', 'progress', 'records', 'ai'];
 
@@ -22,16 +22,29 @@ const PAGE_LOADERS = {
   ai: loadAiPreview,
 };
 
-export function showPage(name) {
+export function showPage(name, { focus = false } = {}) {
   if (!PAGES.includes(name)) name = 'home';
   state.currentPage = name;
+  let activeLabel = name;
   document.querySelectorAll('.nav-item').forEach((button) => {
     const active = button.dataset.page === name;
     button.classList.toggle('active', active);
-    if (active) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
+    if (active) {
+      button.setAttribute('aria-current', 'page');
+      activeLabel = button.textContent.trim() || name;
+    } else button.removeAttribute('aria-current');
   });
-  document.querySelectorAll('.page').forEach((page) => page.classList.toggle('hidden', page.id !== `page-${name}`));
+  document.querySelectorAll('.page').forEach((page) => {
+    const active = page.id === `page-${name}`;
+    page.classList.toggle('hidden', !active);
+    page.setAttribute('aria-hidden', String(!active));
+  });
+  const currentPage = $(`page-${name}`);
+  currentPage?.setAttribute('aria-label', activeLabel);
+  if (focus && currentPage) {
+    currentPage.setAttribute('tabindex', '-1');
+    currentPage.focus({ preventScroll: true });
+  }
   PAGE_LOADERS[name]?.();
   if (location.hash !== `#${name}`) history.pushState(null, '', `#${name}`);
 }
@@ -47,9 +60,14 @@ async function sync() {
     state.exList = null;
     state.exLimit = 60;
     state.measurements = null;
-    showToast(`Synced ${data.workouts} workouts, ${data.templates ?? 0} templates, ${data.routines ?? 0} routines`, 'success');
+    const partial = data.syncStatus?.syncStatus === 'partial' || data.syncStatus?.syncWarnings?.length > 0;
+    showToast(
+      `${partial ? 'Sync completed with warnings' : 'Synced'} ${data.workouts} workouts, ${data.templates ?? 0} templates, ${data.routines ?? 0} routines`,
+      partial ? 'warning' : 'success',
+    );
     showPage(location.hash.replace('#', '') || 'home');
   } catch (err) {
+    setSyncStatus(null, err.message);
     showToast(`Sync failed: ${err.message}`, 'error');
   } finally {
     button.disabled = false;
@@ -59,15 +77,7 @@ async function sync() {
 
 async function saveGoals(event) {
   event.preventDefault();
-  const payload = {
-    heightCm: $('goal-height').value ? Number($('goal-height').value) : null,
-    bodyweightGoalKg: $('goal-bodyweight').value ? Number($('goal-bodyweight').value) : null,
-    bodyFatGoalPct: $('goal-bodyfat').value ? Number($('goal-bodyfat').value) : null,
-    targetDate: $('goal-date').value || null,
-    weeklySessionTarget: $('goal-sessions').value ? Number($('goal-sessions').value) : 3,
-    deloadEveryWeeks: $('goal-deload').value ? Number($('goal-deload').value) : 6,
-    liftGoals: state.goals?.goals?.liftGoals ?? [],
-  };
+  const payload = goalFormPayload();
   $('goals-status').textContent = 'Saving…';
   try {
     const result = await api('/api/goals', { method: 'PUT', body: JSON.stringify(payload) });
@@ -75,6 +85,7 @@ async function saveGoals(event) {
     $('goals-status').textContent = 'Saved';
     $('goals-form').classList.add('hidden');
     $('goals-toggle').textContent = 'Edit';
+    $('goals-toggle').setAttribute('aria-expanded', 'false');
     showToast('Goals saved — projections and the coach now use them.', 'success');
   } catch (err) {
     $('goals-status').textContent = `Failed: ${err.message}`;
@@ -112,8 +123,12 @@ function initInteractiveBackground() {
 }
 
 function bindEvents() {
+  updateGoalUnitLabels();
   $('unit-btn').addEventListener('click', () => setUnit(state.unit === 'kg' ? 'lb' : 'kg'));
-  window.addEventListener('hh:unit-change', () => showPage(location.hash.replace('#', '') || 'home'));
+  window.addEventListener('hh:unit-change', (event) => {
+    handleGoalUnitChange(event.detail?.previousUnit);
+    showPage(location.hash.replace('#', '') || 'home');
+  });
 
   const closeMenus = (event) => {
     document.querySelectorAll('.menu[open]').forEach((menu) => {
@@ -126,8 +141,21 @@ function bindEvents() {
     if (event.key === 'Escape') closeMenus();
   });
 
-  document.querySelectorAll('.nav-item').forEach((button) => button.addEventListener('click', () => showPage(button.dataset.page)));
-  window.addEventListener('hashchange', () => showPage(location.hash.replace('#', '')));
+  const navButtons = [...document.querySelectorAll('.nav-item')];
+  navButtons.forEach((button, index) => {
+    button.addEventListener('click', () => showPage(button.dataset.page, { focus: true }));
+    button.addEventListener('keydown', (event) => {
+      let next = null;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (index + 1) % navButtons.length;
+      else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index - 1 + navButtons.length) % navButtons.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = navButtons.length - 1;
+      if (next == null) return;
+      event.preventDefault();
+      navButtons[next].focus();
+    });
+  });
+  window.addEventListener('hashchange', () => showPage(location.hash.replace('#', ''), { focus: true }));
 
   $('sync-btn').addEventListener('click', sync);
   $('logout-btn').addEventListener('click', async () => {
@@ -145,6 +173,7 @@ function bindEvents() {
     const willOpen = form.classList.contains('hidden');
     form.classList.toggle('hidden', !willOpen);
     $('goals-toggle').textContent = willOpen ? 'Close' : 'Edit';
+    $('goals-toggle').setAttribute('aria-expanded', String(willOpen));
     if (!willOpen) return;
     if (!state.goals) {
       try {
@@ -159,7 +188,7 @@ function bindEvents() {
     const exercise = $('lift-goal-exercise').value.trim();
     const target = Number($('lift-goal-target').value);
     if (!exercise || !target) return;
-    const rows = [...(state.goals?.goals?.liftGoals ?? []), { exercise, targetKg: target, targetDate: $('lift-goal-date').value || null }];
+    const rows = [...(state.goals?.goals?.liftGoals ?? []), { exercise, targetKg: fromDisplay(target), targetDate: $('lift-goal-date').value || null }];
     state.goals = state.goals ?? { goals: {} };
     state.goals.goals = { ...(state.goals.goals ?? {}), liftGoals: rows };
     renderLiftGoalRows(rows);
@@ -210,6 +239,7 @@ function bindEvents() {
     loadRecords();
   });
   $('analyze-btn').addEventListener('click', sendChat);
+  $('ai-stop-btn').addEventListener('click', stopChat);
   $('test-key-btn').addEventListener('click', testKey);
   $('new-chat-btn').addEventListener('click', newChat);
   $('ai-prompt').addEventListener('keydown', (event) => {
@@ -259,12 +289,7 @@ async function init() {
   const modelSelect = $('mistral-model');
   const savedModel = localStorage.getItem('hh_mistral_model');
   if (savedModel) {
-    if (![...modelSelect.options].some((option) => option.value === savedModel)) {
-      const option = document.createElement('option');
-      option.value = savedModel;
-      option.textContent = savedModel;
-      modelSelect.appendChild(option);
-    }
+    ensureModelOption(savedModel);
     modelSelect.value = savedModel;
   }
   modelSelect.addEventListener('change', () => localStorage.setItem('hh_mistral_model', modelSelect.value));

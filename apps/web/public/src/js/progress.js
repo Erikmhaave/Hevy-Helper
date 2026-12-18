@@ -98,7 +98,7 @@ function renderExerciseProgress(list) {
         .map((point) => `<div class="measure-chip"><div class="m-label">+${point.weeks}w</div><div class="m-value">${fmtWeight(point.e1rmKg)}</div></div>`)
         .join('');
       return `<div class="progress-card" data-idx="${index}">
-        <div class="progress-card-head">
+        <div class="progress-card-head" role="button" tabindex="0" aria-label="Toggle exercise progress chart" aria-expanded="false">
           <div class="ex-card-title"><span class="ex-name">${escapeHtml(exercise.title)}</span>
             ${slope != null && slope <= 0 ? '<span class="plateau-flag">flat</span>' : ''}
           </div>
@@ -120,10 +120,11 @@ function renderExerciseProgress(list) {
   el.querySelectorAll('.progress-card').forEach((card) => {
     const head = card.querySelector('.progress-card-head');
     const body = card.querySelector('.progress-card-body');
-    head.addEventListener('click', () => {
+    const toggle = () => {
       const isHidden = body.classList.contains('hidden');
       body.classList.toggle('hidden', !isHidden);
       card.classList.toggle('open', isHidden);
+      head.setAttribute('aria-expanded', String(isHidden));
       if (isHidden && !body.dataset.loaded) {
         const exercise = list[Number(card.dataset.idx)];
         renderLineChart(
@@ -135,6 +136,13 @@ function renderExerciseProgress(list) {
           },
         );
         body.dataset.loaded = '1';
+      }
+    };
+    head.addEventListener('click', toggle);
+    head.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        toggle();
       }
     });
   });

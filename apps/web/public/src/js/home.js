@@ -1,4 +1,4 @@
-import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, isAllowedProfileImage, isStaleRequest, showToast, state } from './core.js';
+import { $, api, convertDisplay, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, fromDisplay, isAllowedProfileImage, isStaleRequest, showToast, state, toDisplay, unitLabel } from './core.js';
 import { volumeChart, weekdayStrip, renderBarChart, SVG } from './charts.js';
 
 function applyBootstrap(data) {
@@ -66,24 +66,35 @@ async function loadGoals() {
 
 export function setSyncStatus(syncStatus, syncError) {
   const el = $('sync-status');
+  const panel = $('sync-warnings');
   if (!el) return;
+  const rawWarnings = syncStatus?.syncWarnings?.length ? syncStatus.syncWarnings : (syncStatus?.scopeWarnings ?? []);
+  const warnings = (syncError ? [{ path: 'Sync', message: syncError }] : rawWarnings).map((warning) =>
+    typeof warning === 'string' ? { path: 'Sync', message: warning } : warning,
+  );
+  const partial = syncStatus?.syncStatus === 'partial' || warnings.length > 0;
+  const stale = syncStatus?.staleHours != null && syncStatus.staleHours > 24;
   if (syncError) {
     el.textContent = `Sync issue: ${syncError}`;
-    el.className = 'sync-status warn';
-    return;
-  }
-  if (!syncStatus?.syncedAt) {
+  } else if (!syncStatus?.syncedAt) {
     el.textContent = 'Not synced yet';
-    el.className = 'sync-status';
+  } else {
+    el.textContent = `${partial ? 'Partial sync' : 'Synced'} ${fmtDateTime(syncStatus.syncedAt)} · ${fmtInt(syncStatus.workouts)} workouts${stale ? ' · stale' : ''}${partial ? ` · ${warnings.length} warning${warnings.length === 1 ? '' : 's'}` : ''}`;
+  }
+  el.className = `sync-status${partial || stale ? ' warn' : ''}`;
+  const title = warnings.map((warning) => `${warning.path ?? 'Sync'}: ${warning.message ?? 'Unknown warning'}`).join('\n');
+  if (title) el.title = title;
+  else el.removeAttribute('title');
+  if (!panel) return;
+  panel.classList.toggle('hidden', !warnings.length && !stale);
+  if (!warnings.length && !stale) {
+    panel.innerHTML = '';
     return;
   }
-  const stale = syncStatus.staleHours != null && syncStatus.staleHours > 24;
-  let text = `Synced ${fmtDateTime(syncStatus.syncedAt)} · ${syncStatus.workouts} workouts`;
-  if (syncStatus.scopeWarnings?.length) {
-    text += ` · ${syncStatus.scopeWarnings.length} scope warning${syncStatus.scopeWarnings.length === 1 ? '' : 's'}`;
-  }
-  el.textContent = text;
-  el.className = `sync-status${stale ? ' warn' : ''}`;
+  panel.innerHTML = `<strong>${syncError ? 'Sync failed' : partial ? 'Some data may be incomplete' : 'Cached data is stale'}.</strong>
+    ${stale ? '<p>Refresh the cache to make sure analyses use recent workouts and measurements.</p>' : ''}
+    <ul>${warnings.map((warning) => `<li><code>${escapeHtml(warning.path ?? 'Sync')}</code>: ${escapeHtml(warning.message ?? 'Unknown warning')}${warning.scope ? ` <span class="fineprint">(${escapeHtml(warning.scope)})</span>` : ''}</li>`).join('')}</ul>
+    ${partial && syncStatus?.lastCompleteSyncAt ? `<p class="fineprint">Last complete sync: ${escapeHtml(fmtDateTime(syncStatus.lastCompleteSyncAt))}. Analyses may not include the affected data.</p>` : ''}`;
 }
 
 export function renderStats(overview) {
@@ -147,7 +158,7 @@ function renderCompare(compare) {
   ].join('');
 }
 
-function renderQuality(quality) {
+export function renderQuality(quality) {
   if (!quality) return;
   const badge = $('quality-badge');
   if (badge) {
@@ -200,11 +211,51 @@ export function renderGoals(goals) {
   card.innerHTML = chips.join('');
 }
 
+export function goalFormPayload() {
+  return {
+    heightCm: $('goal-height').value ? Number($('goal-height').value) : null,
+    bodyweightGoalKg: $('goal-bodyweight').value ? fromDisplay(Number($('goal-bodyweight').value)) : null,
+    bodyFatGoalPct: $('goal-bodyfat').value ? Number($('goal-bodyfat').value) : null,
+    targetDate: $('goal-date').value || null,
+    weeklySessionTarget: $('goal-sessions').value ? Number($('goal-sessions').value) : 3,
+    deloadEveryWeeks: $('goal-deload').value ? Number($('goal-deload').value) : 6,
+    liftGoals: state.goals?.goals?.liftGoals ?? [],
+  };
+}
+
+export function updateGoalUnitLabels() {
+  const unit = unitLabel();
+  $('goal-bodyweight-unit').textContent = unit;
+  const bodyweight = $('goal-bodyweight');
+  bodyweight.min = String(toDisplay(30));
+  bodyweight.max = String(toDisplay(250));
+  bodyweight.step = state.unit === 'lb' ? '0.2' : '0.1';
+  const lift = $('lift-goal-target');
+  lift.min = String(toDisplay(1));
+  lift.max = String(toDisplay(500));
+  lift.step = state.unit === 'lb' ? '1' : '0.5';
+  lift.placeholder = unit;
+}
+
+export function handleGoalUnitChange(previousUnit) {
+  updateGoalUnitLabels();
+  const form = $('goals-form');
+  if (form.classList.contains('hidden') || !previousUnit || previousUnit === state.unit) return;
+  for (const id of ['goal-bodyweight', 'lift-goal-target']) {
+    const input = $(id);
+    if (input.value === '' || !Number.isFinite(Number(input.value))) continue;
+    const converted = convertDisplay(Number(input.value), previousUnit, state.unit);
+    input.value = String(Math.round(converted * 100) / 100);
+  }
+  renderLiftGoalRows(state.goals?.goals?.liftGoals ?? []);
+}
+
 export function fillGoalForm(goals) {
+  updateGoalUnitLabels();
   if (!goals) return;
   const values = goals.goals ?? {};
   $('goal-height').value = values.heightCm ?? '';
-  $('goal-bodyweight').value = values.bodyweightGoalKg ?? '';
+  $('goal-bodyweight').value = values.bodyweightGoalKg == null ? '' : String(Math.round(toDisplay(values.bodyweightGoalKg) * 100) / 100);
   $('goal-bodyfat').value = values.bodyFatGoalPct ?? '';
   $('goal-date').value = values.targetDate ?? '';
   $('goal-sessions').value = values.weeklySessionTarget ?? 3;
@@ -290,7 +341,7 @@ export async function loadRecords() {
           (record) => `<div class="balance-row records-row">
             <span class="balance-muscle">${escapeHtml(record.exercise)} <span class="fineprint">${escapeHtml((record.muscles?.primary ?? '').replace(/_/g, ' '))}</span></span>
             <span class="balance-value">${fmtWeight(record.bestWeightKg)}</span>
-            <span class="balance-value">${record.bestReps || '—'} reps</span>
+            <span class="balance-value">${record.bestReps == null ? '—' : `${fmtInt(record.bestReps)} reps`}</span>
             <span class="balance-value">${fmtWeight(record.bestE1rmKg)}</span>
             <span class="balance-value">${fmtVolume(record.bestVolumeKg)}</span>
             <span class="balance-since">${record.sessions}× · ${fmtDate(record.lastDone)}</span>

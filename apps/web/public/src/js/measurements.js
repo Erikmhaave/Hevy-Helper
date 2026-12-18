@@ -111,5 +111,7 @@ export async function renderMeasurementChart(progress) {
     color: SVG.green,
     format: (value) => (isKg ? fmtNum(toDisplay(value), 1) : fmtNum(value, 1)),
     projection,
+    projectionDays: 84,
+    projectionLabel: '12-week projection',
   });
 }

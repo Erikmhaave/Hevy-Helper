@@ -79,7 +79,7 @@ export function renderExerciseCards() {
   el.innerHTML = visible
     .map(
       (exercise) => `<div class="ex-card" data-key="${escapeHtml(exercise.key)}" data-open="0">
-        <div class="ex-card-head" role="button" tabindex="0" aria-label="Expand exercise details">
+        <div class="ex-card-head" role="button" tabindex="0" aria-label="Expand exercise details" aria-expanded="false">
           <div class="ex-card-title">
             <span class="ex-name">${escapeHtml(exercise.title)}</span>
             <span class="muscle-chip">${escapeHtml((exercise.primaryMuscle || 'other').replace(/_/g, ' '))}</span>
@@ -112,10 +112,12 @@ export function renderExerciseCards() {
       const body = card.querySelector('.ex-card-body');
       if (card.dataset.open === '1') {
         card.dataset.open = '0';
+        head.setAttribute('aria-expanded', 'false');
         body.classList.add('hidden');
         return;
       }
       card.dataset.open = '1';
+      head.setAttribute('aria-expanded', 'true');
       body.classList.remove('hidden');
       if (!body.dataset.loaded) {
         try {

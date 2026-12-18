@@ -742,9 +742,17 @@ async function runAnalyze(req, res, session) {
   const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...ownedMessages];
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 180_000);
+  let timedOut = false;
+  let clientCancelled = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 180_000);
   res.on('close', () => {
-    if (!res.writableEnded) controller.abort();
+    if (!res.writableEnded) {
+      clientCancelled = true;
+      controller.abort();
+    }
   });
 
   const toolLog = [];
@@ -908,15 +916,27 @@ async function runAnalyze(req, res, session) {
       res.end();
     }
   } catch (err) {
-    const message = err.name === 'AbortError'
+    const cancelled = clientCancelled && err.name === 'AbortError';
+    if (cancelled) localFinish = 'cancelled';
+    const message = timedOut
       ? 'Mistral request timed out'
-      : err instanceof AiProtocolError || err.statusCode === 502
-        ? err.message
-        : 'Mistral request failed';
+      : err.name === 'AbortError'
+        ? 'Mistral request cancelled'
+        : err instanceof AiProtocolError || err.statusCode === 502
+          ? err.message
+          : 'Mistral request failed';
     const responseMeta = meta();
     await appendChat(session, [
-      { role: 'assistant', content: latestContent, error: message, at: new Date().toISOString(), toolCalls: toolLog, meta: responseMeta },
+      {
+        role: 'assistant',
+        content: latestContent,
+        ...(cancelled ? { cancelled: true } : { error: message }),
+        at: new Date().toISOString(),
+        toolCalls: toolLog,
+        meta: responseMeta,
+      },
     ]);
+    if (cancelled) return;
     if (!streamStarted && !res.headersSent) {
       sendJson(res, err.statusCode || 502, { error: message, code: err.code ?? 'ai_request_failed' });
     } else if (canWrite()) {
@@ -948,8 +968,13 @@ async function handleVerifyKey(req, res, session) {
       });
     }
     const body = await upstream.json().catch(() => ({}));
-    const models = Array.isArray(body.data) ? body.data.map((entry) => entry.id).filter(Boolean) : [];
-    return sendJson(res, 200, { ok: true, status: upstream.status, models: models.length, sample: models.slice(0, 6) });
+    const modelIds = [...new Set(
+      (Array.isArray(body.data) ? body.data : [])
+        .map((entry) => String(entry?.id ?? ''))
+        .filter((id) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id)),
+    )];
+    const models = modelIds.slice(0, 100);
+    return sendJson(res, 200, { ok: true, status: upstream.status, models: modelIds.length, modelIds: models, sample: models.slice(0, 6) });
   } catch (err) {
     const message = err.name === 'AbortError' ? 'Key check timed out' : 'Could not reach the Mistral API';
     return sendJson(res, 200, { ok: false, status: 0, message });

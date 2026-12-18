@@ -28,10 +28,20 @@ export function unitLabel() {
   return state.unit === 'lb' ? 'lb' : 'kg';
 }
 
-export function toDisplay(kg) {
+export function toDisplay(kg, unit = state.unit) {
   const value = Number(kg);
   if (!Number.isFinite(value)) return 0;
-  return state.unit === 'lb' ? value / KG_PER_LB : value;
+  return unit === 'lb' ? value / KG_PER_LB : value;
+}
+
+export function fromDisplay(value, unit = state.unit) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0;
+  return unit === 'lb' ? number * KG_PER_LB : number;
+}
+
+export function convertDisplay(value, fromUnit, toUnit) {
+  return toDisplay(fromDisplay(value, fromUnit), toUnit);
 }
 
 export function fmtNum(value, digits = 1) {
@@ -45,11 +55,13 @@ export function fmtWeight(kg, digits = 1) {
 }
 
 export function fmtInt(value) {
-  return Number(value || 0).toLocaleString('en-US');
+  if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
+  return Number(value).toLocaleString('en-US');
 }
 
 export function fmtCompact(value) {
-  let number = Number(value || 0);
+  if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
+  let number = Number(value);
   const sign = number < 0 ? '-' : '';
   number = Math.abs(number);
   if (number >= 1e6) return `${sign}${(number / 1e6).toFixed(number >= 1e7 ? 0 : 1).replace(/\.0$/, '')}M`;
@@ -58,6 +70,7 @@ export function fmtCompact(value) {
 }
 
 export function fmtVolume(kg) {
+  if (kg == null || kg === '' || !Number.isFinite(Number(kg))) return '—';
   return `${fmtCompact(toDisplay(kg))} ${unitLabel()}`;
 }
 
@@ -76,7 +89,8 @@ export function fmtDateTime(iso) {
 }
 
 export function fmtHours(minutes) {
-  if (!minutes) return '—';
+  if (minutes == null || minutes === '' || !Number.isFinite(Number(minutes))) return '—';
+  if (Number(minutes) === 0) return '0m';
   const hours = Math.floor(minutes / 60);
   const rest = Math.round(minutes % 60);
   return hours ? `${fmtInt(hours)}h ${rest}m` : `${rest}m`;
@@ -195,10 +209,13 @@ export function renderUnitButton() {
 }
 
 export function setUnit(unit, { silent = false } = {}) {
+  const previousUnit = state.unit;
   state.unit = unit === 'lb' ? 'lb' : 'kg';
   localStorage.setItem('hh_unit', state.unit);
   renderUnitButton();
-  if (!silent) window.dispatchEvent(new CustomEvent('hh:unit-change'));
+  if (!silent && previousUnit !== state.unit) {
+    window.dispatchEvent(new CustomEvent('hh:unit-change', { detail: { previousUnit, unit: state.unit } }));
+  }
 }
 
 export function emptyOverview() {
