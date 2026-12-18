@@ -9,6 +9,13 @@ export const SVG = {
   amber: '#fbbf24',
 };
 
+export function downsamplePoints(points, max = 120) {
+  const limit = Math.max(2, Math.floor(Number(max) || 120));
+  if (points.length <= limit) return points;
+  const step = (points.length - 1) / (limit - 1);
+  return Array.from({ length: limit }, (_, index) => points[Math.round(index * step)]);
+}
+
 function setChartLabel(el, text) {
   el.setAttribute('role', 'img');
   el.setAttribute('aria-label', text);
@@ -35,7 +42,7 @@ export function renderLineChart(
   { color = SVG.accent, yLabel = '', xLabel = 'Date', format = (value) => fmtNum(value), projection = null, label = 'Trend chart' } = {},
 ) {
   if (!el) return;
-  const data = (points ?? []).filter((point) => Number.isFinite(Number(point.value)));
+  const data = downsamplePoints((points ?? []).filter((point) => Number.isFinite(Number(point.value))), 120);
   if (data.length < 2) {
     el.innerHTML = emptyState('Not enough points yet.');
     el.removeAttribute('role');

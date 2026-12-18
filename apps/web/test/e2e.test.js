@@ -204,7 +204,12 @@ test('end-to-end: server plus every dashboard page renders with real payloads', 
     assert.fail(`timed out waiting for ${label}`);
   };
 
-  await waitFor(() => registry.get('stat-grid')?.innerHTML.includes('Workouts'), 'dashboard stats');
+  await waitFor(
+    () => registry.get('stat-grid')?.innerHTML.includes('Workouts') &&
+      registry.get('quality-badge')?.textContent.includes('/100') &&
+      registry.get('goals-card')?.innerHTML.length > 0,
+    'dashboard stats and lazy cards',
+  );
 
   assert.ok(registry.get('stat-grid').innerHTML.includes('Week streak'));
   assert.ok(registry.get('compare-deltas').innerHTML.includes('Sessions'));
@@ -268,6 +273,24 @@ test('end-to-end: server plus every dashboard page renders with real payloads', 
     assert.ok(isValid(payload), `${path} payload shape drifted`);
   }
 
+  const gzipOverview = await fetch(`${BASE}/api/overview`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(gzipOverview.headers.get('content-encoding'), 'gzip');
+  const gzipPayload = await gzipOverview.json();
+  assert.ok(gzipPayload.overview);
+  assert.ok(gzipPayload.compare);
+
+  const asset = await fetch(`${BASE}/src/js/core.js`, { headers: { 'Accept-Encoding': 'identity' } });
+  assert.equal(asset.status, 200);
+  const etag = asset.headers.get('etag');
+  assert.ok(etag);
+  await asset.text();
+  const revalidated = await fetch(`${BASE}/src/js/core.js`, { headers: { 'If-None-Match': etag } });
+  assert.equal(revalidated.status, 304);
+  assert.equal(await revalidated.text(), '');
+  const gzipAsset = await fetch(`${BASE}/src/js/core.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(gzipAsset.headers.get('content-encoding'), 'gzip');
+  assert.ok((await gzipAsset.text()).includes('pendingRequests'));
+
   const goalsPut = await fetch(`${BASE}/api/goals`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -320,8 +343,16 @@ test('end-to-end: server plus every dashboard page renders with real payloads', 
   assert.ok(html.includes('Hevy Helper training report'));
   assert.ok(html.includes('Weekly sets per muscle'));
 
-  const csv = await (await fetch(`${BASE}/api/export.csv`)).text();
+  const csvResponse = await fetch(`${BASE}/api/export.csv`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(csvResponse.headers.get('content-encoding'), 'gzip');
+  const csv = await csvResponse.text();
   assert.ok(csv.split('\n').length > 10);
+  const jsonResponse = await fetch(`${BASE}/api/export.json`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(jsonResponse.headers.get('content-encoding'), 'gzip');
+  const exported = await jsonResponse.json();
+  assert.equal(exported.schemaVersion, 2);
+  assert.ok(Array.isArray(exported.workouts));
+  assert.ok(exported.workouts.length > 0);
 
   const chat = await (await fetch(`${BASE}/api/chat`)).json();
   assert.deepEqual(chat.messages, []);

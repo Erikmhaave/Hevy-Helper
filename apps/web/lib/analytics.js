@@ -9,6 +9,29 @@ export function workoutStats(workout, context = {}) {
   return workoutTotals(workout, context);
 }
 
+/** @param {import('../types.js').TrainingContext} ctx */
+export function workoutPage(ctx, { query = '', from = '', to = '', page = 1, pageSize = 20 } = {}) {
+  const needle = String(query).trim().toLowerCase();
+  let list = ctx.workouts;
+  if (needle) {
+    list = list.filter(
+      (workout) =>
+        String(workout.title ?? '').toLowerCase().includes(needle) ||
+        (workout.exercises ?? []).some((exercise) => String(exercise.title ?? '').toLowerCase().includes(needle)),
+    );
+  }
+  if (from) list = list.filter((workout) => (dayKey(workout.start_time) ?? '') >= from);
+  if (to) list = list.filter((workout) => (dayKey(workout.start_time) ?? '') <= to);
+  const start = (page - 1) * pageSize;
+  return {
+    total: list.length,
+    page,
+    pageSize,
+    pageCount: Math.max(1, Math.ceil(list.length / pageSize)),
+    workouts: list.slice(start, start + pageSize).map((workout) => ({ ...workout, stats: ctx.totals(workout) })),
+  };
+}
+
 export function streakDays(days, today = todayKey()) {
   const set = new Set(days);
   let cursor = set.has(today) ? today : addDays(today, -1);

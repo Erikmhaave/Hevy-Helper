@@ -24,6 +24,7 @@ const PAGE_LOADERS = {
 
 export function showPage(name) {
   if (!PAGES.includes(name)) name = 'home';
+  state.currentPage = name;
   document.querySelectorAll('.nav-item').forEach((button) => {
     const active = button.dataset.page === name;
     button.classList.toggle('active', active);
@@ -44,6 +45,7 @@ async function sync() {
     setSyncStatus(data.syncStatus);
     renderStats(data.overview);
     state.exList = null;
+    state.exLimit = 60;
     state.measurements = null;
     showToast(`Synced ${data.workouts} workouts, ${data.templates ?? 0} templates, ${data.routines ?? 0} routines`, 'success');
     showPage(location.hash.replace('#', '') || 'home');
@@ -171,15 +173,18 @@ function bindEvents() {
     clearTimeout(exerciseTimer);
     exerciseTimer = setTimeout(() => {
       state.exQuery = event.target.value;
+      state.exLimit = 60;
       renderExerciseCards();
     }, 180);
   });
   $('exercise-sort').addEventListener('change', (event) => {
     state.exSort = event.target.value;
+    state.exLimit = 60;
     renderExerciseCards();
   });
   $('exercise-muscle').addEventListener('change', (event) => {
     state.exMuscle = event.target.value;
+    state.exLimit = 60;
     renderExerciseCards();
   });
   $('balance-window').addEventListener('change', (event) => {
@@ -293,7 +298,6 @@ async function init() {
   $('login-view').classList.add('hidden');
 
   showPage(location.hash.replace('#', '') || 'home');
-  loadExerciseBrowser().catch(() => {});
 }
 
 initInteractiveBackground();

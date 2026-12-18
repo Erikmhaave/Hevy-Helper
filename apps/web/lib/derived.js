@@ -45,19 +45,27 @@ export function derivedKey(cached, userKey = 'anon') {
   ].join('|');
 }
 
-function cachedByDays(cache, value, compute) {
-  const numeric = Number(value);
-  const days = Number.isFinite(numeric) ? Math.min(3650, Math.max(1, Math.trunc(numeric))) : 28;
-  if (cache.has(days)) {
-    const entry = cache.get(days);
-    cache.delete(days);
-    cache.set(days, entry);
+function cachedByKey(cache, key, compute) {
+  if (cache.has(key)) {
+    const entry = cache.get(key);
+    cache.delete(key);
+    cache.set(key, entry);
     return entry;
   }
-  const entry = compute(days);
-  cache.set(days, entry);
+  const entry = compute();
+  cache.set(key, entry);
   if (cache.size > MAX_QUERY_ENTRIES) cache.delete(cache.keys().next().value);
   return entry;
+}
+
+function dayNumber(value, fallback = 28, min = 1) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? Math.min(3650, Math.max(min, Math.trunc(numeric))) : fallback;
+}
+
+function cachedByDays(cache, value, compute, fallback = 28, min = 1) {
+  const days = dayNumber(value, fallback, min);
+  return cachedByKey(cache, days, () => compute(days));
 }
 
 export function createDerived(cached, { userKey = 'anon' } = {}) {
@@ -76,19 +84,23 @@ export function createDerived(cached, { userKey = 'anon' } = {}) {
     }
     return progressValue;
   };
-  const balance = memoize(() => muscleBalance(ctx));
   const split = memoize(() => detectSplit(ctx));
-  const gaps = memoize(() => trainingGaps(ctx));
-  const landmarks = memoize(() => volumeLandmarkReport(ctx));
-  const antagonists = memoize(() => antagonistReport(ctx));
   const records = memoize(() => allTimeRecords(ctx));
-  const timeline = memoize(() => recordTimeline(ctx, { limit: 40 }));
   const quality = memoize(() => dataQuality(ctx));
   const routines = memoize(() => routineAdherence(ctx));
   const relative = memoize(() => relativeStrengthReport(ctx));
-  const today = memoize(() => recommendToday(ctx));
+  const balanceCache = new Map();
+  const landmarkCache = new Map();
+  const antagonistCache = new Map();
+  const gapCache = new Map();
+  const todayCache = new Map();
+  const timelineCache = new Map();
   const compareCache = new Map();
   const windowCache = new Map();
+  const exerciseCache = new Map();
+  const exerciseRecordCache = new Map();
+
+  const balance = (days = 28) => cachedByDays(balanceCache, days, (value) => muscleBalance(ctx, { days: value }));
 
   return {
     userKey,
@@ -98,15 +110,31 @@ export function createDerived(cached, { userKey = 'anon' } = {}) {
     progress,
     balance,
     split,
-    gaps,
-    landmarks,
-    antagonists,
+    gaps(thresholdDays = 10) {
+      return cachedByDays(gapCache, thresholdDays, (value) => trainingGaps(ctx, { thresholdDays: value, balance: balance() }), 10);
+    },
+    landmarks(days = 28) {
+      return cachedByDays(landmarkCache, days, (value) => volumeLandmarkReport(ctx, { days: value, balance: balance(value) }));
+    },
+    antagonists(days = 28) {
+      return cachedByDays(antagonistCache, days, (value) => antagonistReport(ctx, { days: value, balance: balance(value) }));
+    },
     records,
-    timeline,
+    timeline(days = 0, limit = 40) {
+      const normalizedDays = dayNumber(days, 0, 0);
+      const normalizedLimit = dayNumber(limit, 40);
+      return cachedByKey(timelineCache, `${normalizedDays}|${normalizedLimit}`, () =>
+        recordTimeline(ctx, { days: normalizedDays, limit: normalizedLimit }),
+      );
+    },
     quality,
     routines,
     relative,
-    today,
+    today(forceType = null) {
+      return cachedByKey(todayCache, forceType ?? 'auto', () =>
+        recommendToday(ctx, { forceType, balance: balance(), split: split(), repertoire: exercises() }),
+      );
+    },
     compare(days = 28) {
       return cachedByDays(compareCache, days, (value) => comparePeriods(ctx, value));
     },
@@ -114,10 +142,10 @@ export function createDerived(cached, { userKey = 'anon' } = {}) {
       return cachedByDays(windowCache, days, (value) => windowStats(ctx, { days: value }));
     },
     exercise(key) {
-      return exerciseDetailFor(ctx, key);
+      return cachedByKey(exerciseCache, key, () => exerciseDetailFor(ctx, key));
     },
     exerciseRecords(key) {
-      return personalRecordsFor(ctx, key);
+      return cachedByKey(exerciseRecordCache, key, () => personalRecordsFor(ctx, key));
     },
   };
 }

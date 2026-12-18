@@ -1,4 +1,4 @@
-import { $, api, deltaChip, emptyState, escapeHtml, fmtCompact, fmtNum, fmtVolume, fmtWeight, showToast, state, toDisplay, unitLabel } from './core.js';
+import { $, api, deltaChip, emptyState, escapeHtml, fmtCompact, fmtNum, fmtVolume, fmtWeight, isStaleRequest, showToast, state, toDisplay, unitLabel } from './core.js';
 import { renderBarChart, renderLineChart, SVG } from './charts.js';
 
 const ACWR_ZONES = {
@@ -17,6 +17,7 @@ export async function loadProgress() {
     renderExerciseProgress(progress.exercises);
     renderProgressCompare(compare);
   } catch (err) {
+    if (isStaleRequest(err)) return;
     showToast(`Could not load progress: ${err.message}`, 'error');
   }
 }

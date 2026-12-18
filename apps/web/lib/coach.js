@@ -2,7 +2,6 @@ import { addDays, dayKey, downsample, clampInt, todayKey } from './util.js';
 import { getDerived } from './derived.js';
 import { goalProgress } from './goals.js';
 import { analyzeComposition, analyzeMeasurements, analyzeWeight } from './progress.js';
-import { antagonistReport, muscleBalance, recommendToday, trainingGaps } from './balance.js';
 import { resolveExerciseKey } from './exercises.js';
 
 const MAX_EXERCISE_ENTRIES = 40;
@@ -622,7 +621,7 @@ export function createToolRunner(cached, options = {}) {
 
     get_muscle_balance(args) {
       const days = clampInt(args?.days, 7, 120, 28);
-      const balance = muscleBalance(ctx, { days });
+      const balance = derived.balance(days);
       return {
         data_synced_at: syncedAt,
         window_days: days,
@@ -630,7 +629,7 @@ export function createToolRunner(cached, options = {}) {
         split: derived.split(),
         totals: balance.totals,
         ratios: balance.balance,
-        antagonist_flags: antagonistReport(ctx, { days }).flags,
+        antagonist_flags: derived.antagonists(days).flags,
         muscles: balance.muscles.map((entry) => ({
           muscle: entry.muscle,
           label: entry.label,
@@ -648,7 +647,7 @@ export function createToolRunner(cached, options = {}) {
 
     get_training_gaps(args) {
       const threshold = clampInt(args?.threshold_days, 3, 60, 10);
-      const gaps = trainingGaps(ctx, { thresholdDays: threshold });
+      const gaps = derived.gaps(threshold);
       const filtered = gaps.filter((gap) => gap.daysSince == null || gap.daysSince >= threshold);
       return {
         data_synced_at: syncedAt,
@@ -670,7 +669,7 @@ export function createToolRunner(cached, options = {}) {
     get_train_today(args) {
       const allowed = ['push', 'pull', 'legs', 'upper', 'lower', 'full'];
       const forceType = allowed.includes(args?.force_type) ? args.force_type : null;
-      const recommendation = forceType ? recommendToday(ctx, { forceType }) : derived.today();
+      const recommendation = derived.today(forceType);
       return { data_synced_at: syncedAt, ...recommendation };
     },
 

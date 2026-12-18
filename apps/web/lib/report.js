@@ -31,68 +31,105 @@ function finiteOrBlank(value) {
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
-export function exportCsv(ctx) {
-  const rows = [CSV_HEADER.join(',')];
+export function* exportCsvRows(ctx) {
+  yield `${CSV_HEADER.join(',')}\n`;
   for (const workout of ctx.workouts) {
     const day = dayKey(workout.start_time) ?? '';
     const bodyweightKg = ctx.bodyweightKg(workout.start_time);
     for (const exercise of workout.exercises ?? []) {
       const stats = ctx.exerciseTotals(workout, exercise);
       const kind = exerciseKind(exercise, ctx.taxonomy.get(exercise.exercise_template_id));
-      (exercise.sets ?? []).forEach((set, index) => {
+      for (const [index, set] of (exercise.sets ?? []).entries()) {
         const normalized = normalizeSet(set, { kind, bodyweightKg });
-        rows.push(
-          [
-            day,
-            workout.id ?? '',
-            workout.title ?? '',
-            exercise.title ?? '',
-            exercise.exercise_template_id ?? '',
-            stats.muscles.primary ?? '',
-            index,
-            set.type ?? 'normal',
-            finiteOrBlank(set.weight_kg),
-            finiteOrBlank(set.reps),
-            finiteOrBlank(set.rpe),
-            normalized.counted && normalized.loadComplete ? round1(normalized.volumeKg) : '',
-            finiteOrBlank(set.duration_seconds),
-            finiteOrBlank(set.distance_meters),
-            kind,
-            normalized.loadComplete ? round1(normalized.weightKg) : '',
-            normalized.bodyweightKg ?? '',
-            normalized.loadComplete ? 'true' : 'false',
-            round1(normalized.effectiveSets),
-            normalized.counted ? 'true' : 'false',
-          ]
-            .map(csvEscape)
-            .join(','),
-        );
-      });
+        const row = [
+          day,
+          workout.id ?? '',
+          workout.title ?? '',
+          exercise.title ?? '',
+          exercise.exercise_template_id ?? '',
+          stats.muscles.primary ?? '',
+          index,
+          set.type ?? 'normal',
+          finiteOrBlank(set.weight_kg),
+          finiteOrBlank(set.reps),
+          finiteOrBlank(set.rpe),
+          normalized.counted && normalized.loadComplete ? round1(normalized.volumeKg) : '',
+          finiteOrBlank(set.duration_seconds),
+          finiteOrBlank(set.distance_meters),
+          kind,
+          normalized.loadComplete ? round1(normalized.weightKg) : '',
+          normalized.bodyweightKg ?? '',
+          normalized.loadComplete ? 'true' : 'false',
+          round1(normalized.effectiveSets),
+          normalized.counted ? 'true' : 'false',
+        ];
+        yield `${row.map(csvEscape).join(',')}\n`;
+      }
     }
   }
-  return `${rows.join('\n')}\n`;
 }
 
-export function exportJson(cached) {
-  const workouts = sortByDateDesc(Array.isArray(cached.workouts) ? cached.workouts : []).map((workout) => ({
+/** @param {import('../types.js').TrainingContext} ctx */
+export function exportCsv(ctx) {
+  let output = '';
+  for (const row of exportCsvRows(ctx)) output += row;
+  return output;
+}
+
+function normalizedWorkout(workout) {
+  return {
     ...workout,
     exercises: (workout.exercises ?? []).map((exercise) => ({
       ...exercise,
       sets: (exercise.sets ?? []).map((set, index) => ({ ...set, index: set.index ?? index, type: set.type ?? 'normal' })),
     })),
-  }));
+  };
+}
+
+function exportMetadata(cached) {
+  return {
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    timezone: 'UTC',
+    units: { weight: 'kg', distance: 'm', duration: 's' },
+    syncedAt: cached.syncedAt ?? null,
+    lastCompleteSyncAt: cached.lastCompleteSyncAt ?? null,
+    measurementsSyncedAt: cached.measurementsSyncedAt ?? null,
+    templatesSyncedAt: cached.templatesSyncedAt ?? null,
+    routinesSyncedAt: cached.routinesSyncedAt ?? null,
+    profile: cached.profile ?? null,
+  };
+}
+
+export function* exportJsonChunks(cached) {
+  let prefix = '{';
+  for (const [key, value] of Object.entries(exportMetadata(cached))) {
+    yield `${prefix}${JSON.stringify(key)}:${JSON.stringify(value)}`;
+    prefix = ',';
+  }
+  const collections = [
+    ['workouts', sortByDateDesc(Array.isArray(cached.workouts) ? cached.workouts : []), normalizedWorkout],
+    ['measurements', sortByDateDesc(Array.isArray(cached.measurements) ? cached.measurements : [], 'date'), (entry) => entry],
+    ['templates', Array.isArray(cached.templates) ? cached.templates : [], (entry) => entry],
+    ['routines', Array.isArray(cached.routines) ? cached.routines : [], (entry) => entry],
+  ];
+  for (const [key, entries, normalize] of collections) {
+    yield `,${JSON.stringify(key)}:[`;
+    let first = true;
+    for (const entry of entries) {
+      yield `${first ? '' : ','}${JSON.stringify(normalize(entry)) ?? 'null'}`;
+      first = false;
+    }
+    yield ']';
+  }
+  yield '}';
+}
+
+export function exportJson(cached) {
+  const workouts = sortByDateDesc(Array.isArray(cached.workouts) ? cached.workouts : []).map(normalizedWorkout);
   return JSON.stringify(
     {
-      schemaVersion: 2,
-      exportedAt: new Date().toISOString(),
-      timezone: 'UTC',
-      units: { weight: 'kg', distance: 'm', duration: 's' },
-      syncedAt: cached.syncedAt ?? null,
-      lastCompleteSyncAt: cached.lastCompleteSyncAt ?? null,
-      measurementsSyncedAt: cached.measurementsSyncedAt ?? null,
-      templatesSyncedAt: cached.templatesSyncedAt ?? null,
-      routinesSyncedAt: cached.routinesSyncedAt ?? null,
-      profile: cached.profile ?? null,
+      ...exportMetadata(cached),
       workouts,
       measurements: sortByDateDesc(Array.isArray(cached.measurements) ? cached.measurements : [], 'date'),
       templates: Array.isArray(cached.templates) ? cached.templates : [],

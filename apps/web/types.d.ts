@@ -211,6 +211,7 @@ export interface TrainingContext {
   totals: (workout: Workout) => WorkoutTotals;
   load: (workout: Workout) => number;
   exerciseTotals: (workout: Workout, exercise: Exercise) => ExerciseTotals;
+  muscleAttribution: (workout: Workout) => Map<string, number>;
   _exerciseIndex?: Map<string, ExerciseRecord>;
 }
 

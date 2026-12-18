@@ -1,4 +1,4 @@
-import { $, api, emptyState, escapeHtml, fmtDate, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, state, unitLabel, toDisplay } from './core.js';
+import { $, api, emptyState, escapeHtml, fmtDate, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, isStaleRequest, state, unitLabel, toDisplay } from './core.js';
 import { renderLineChart, SVG } from './charts.js';
 
 export async function loadExerciseBrowser() {
@@ -20,6 +20,7 @@ export async function loadExerciseBrowser() {
     if (options) options.innerHTML = state.exList.map((exercise) => `<option value="${escapeHtml(exercise.title)}"></option>`).join('');
     renderExerciseCards();
   } catch (err) {
+    if (isStaleRequest(err)) return;
     el.innerHTML = emptyState(`Could not load exercises: ${err.message}`);
   }
 }
@@ -74,7 +75,8 @@ export function renderExerciseCards() {
     el.innerHTML = emptyState(state.exQuery ? `No exercises match “${state.exQuery}”.` : 'No exercises yet — sync to load your history.');
     return;
   }
-  el.innerHTML = list
+  const visible = list.slice(0, state.exLimit);
+  el.innerHTML = visible
     .map(
       (exercise) => `<div class="ex-card" data-key="${escapeHtml(exercise.key)}" data-open="0">
         <div class="ex-card-head" role="button" tabindex="0" aria-label="Expand exercise details">
@@ -97,7 +99,13 @@ export function renderExerciseCards() {
         <div class="ex-card-body hidden"><div class="skeleton sk-120"></div></div>
       </div>`,
     )
-    .join('');
+    .join('') + (list.length > visible.length
+      ? `<div class="fineprint">Showing ${visible.length} of ${list.length} exercises <button type="button" class="btn btn-ghost btn-small" data-exercise-more>Show more</button></div>`
+      : '');
+  el.querySelector('[data-exercise-more]')?.addEventListener('click', () => {
+    state.exLimit += 60;
+    renderExerciseCards();
+  });
   el.querySelectorAll('.ex-card-head').forEach((head) => {
     const toggle = async () => {
       const card = head.parentElement;
@@ -115,6 +123,7 @@ export function renderExerciseCards() {
           renderExerciseDetail(body, detail);
           body.dataset.loaded = '1';
         } catch (err) {
+          if (isStaleRequest(err)) return;
           body.innerHTML = emptyState(`Could not load details: ${err.message}`);
         }
       }

@@ -30,6 +30,7 @@ export function createTrainingContext(cached = {}) {
   const workoutCache = new Map();
   const loadCache = new Map();
   const exerciseCache = new WeakMap();
+  const attributionCache = new WeakMap();
 
   const bodyweightFor = (iso) => bodyweightAt(measurements, dayKey(iso));
 
@@ -163,6 +164,21 @@ export function createTrainingContext(cached = {}) {
       };
       if (cacheable) exerciseCache.set(exercise, totals);
       return totals;
+    },
+    muscleAttribution(workout) {
+      if (workout && typeof workout === 'object' && attributionCache.has(workout)) return attributionCache.get(workout);
+      const map = new Map();
+      for (const exercise of workout?.exercises ?? []) {
+        const stats = context.exerciseTotals(workout, exercise);
+        const add = (muscle, factor) => {
+          if (!muscle || muscle === 'other') return;
+          map.set(muscle, (map.get(muscle) ?? 0) + stats.effectiveSets * factor);
+        };
+        add(stats.muscles.primary, 1);
+        for (const muscle of stats.muscles.secondary ?? []) add(muscle, 0.5);
+      }
+      if (workout && typeof workout === 'object') attributionCache.set(workout, map);
+      return map;
     },
   };
   context.cached = cached;

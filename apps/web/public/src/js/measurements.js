@@ -1,4 +1,4 @@
-import { $, api, emptyState, escapeHtml, fmtNum, fmtWeight, showToast, state, unitLabel, toDisplay } from './core.js';
+import { $, api, emptyState, escapeHtml, fmtNum, fmtWeight, isStaleRequest, showToast, state, unitLabel, toDisplay } from './core.js';
 import { renderLineChart, SVG } from './charts.js';
 
 export async function loadMeasurements() {
@@ -9,6 +9,7 @@ export async function loadMeasurements() {
     renderMeasurementChart(progress);
     $('composition-note').textContent = progress.composition?.note ?? '';
   } catch (err) {
+    if (isStaleRequest(err)) return;
     showToast(`Could not load measurements: ${err.message}`, 'error');
   }
 }

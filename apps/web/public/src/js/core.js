@@ -3,6 +3,7 @@ export const $ = (id) => document.getElementById(id);
 const KG_PER_LB = 0.45359237;
 
 export const state = {
+  currentPage: 'home',
   page: 1,
   query: '',
   from: '',
@@ -11,6 +12,7 @@ export const state = {
   exQuery: '',
   exSort: 'volume',
   exMuscle: '',
+  exLimit: 60,
   exList: null,
   exTaxonomy: null,
   measureField: 'weight_kg',
@@ -113,15 +115,46 @@ export function isAllowedProfileImage(value) {
   }
 }
 
+const pendingRequests = new Map();
+
+function staleRequestError() {
+  const error = new Error('Request superseded');
+  error.name = 'AbortError';
+  return error;
+}
+
+export function isStaleRequest(error) {
+  return error?.name === 'AbortError';
+}
+
 export async function api(path, options = {}) {
-  const res = await fetch(path, { ...options, headers: requestHeaders(options.headers) });
-  if (res.status === 401) {
-    showLogin();
-    throw new Error('Not logged in');
+  const key = String(options.requestKey ?? String(path).split('?')[0]);
+  pendingRequests.get(key)?.abort();
+  const controller = new AbortController();
+  pendingRequests.set(key, controller);
+  const init = { ...options };
+  delete init.requestKey;
+  if (init.signal) {
+    if (init.signal.aborted) controller.abort();
+    else init.signal.addEventListener('abort', () => controller.abort(), { once: true });
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
+  const assertCurrent = () => {
+    if (pendingRequests.get(key) !== controller || controller.signal.aborted) throw staleRequestError();
+  };
+  try {
+    const res = await fetch(path, { ...init, signal: controller.signal, headers: requestHeaders(options.headers) });
+    assertCurrent();
+    if (res.status === 401) {
+      showLogin();
+      throw new Error('Not logged in');
+    }
+    const data = await res.json().catch(() => ({}));
+    assertCurrent();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  } finally {
+    if (pendingRequests.get(key) === controller) pendingRequests.delete(key);
+  }
 }
 
 export function showLogin() {

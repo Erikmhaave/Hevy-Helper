@@ -1,7 +1,6 @@
 import { dayKey, daysBetween, round1, todayKey, weekdayIndex, weekdayName, addDays } from './util.js';
 import { LOWER_MUSCLES, MUSCLE_LABELS, PULL_MUSCLES, PUSH_MUSCLES, UPPER_MUSCLES, landmarksFor, muscleRegion } from './taxonomy.js';
 import { exerciseList } from './exercises.js';
-import { muscleSeriesFor } from './period.js';
 import { analyzeLoad } from './progress.js';
 
 const BALANCE_WINDOW_DAYS = 28;
@@ -13,17 +12,7 @@ const COMPOUND_MUSCLES = new Set(['chest', 'upper_back', 'lats', 'quadriceps', '
 
 /** @param {import('../types.js').TrainingContext} ctx */
 export function muscleAttributionForWorkout(ctx, workout) {
-  const map = new Map();
-  for (const exercise of workout.exercises ?? []) {
-    const stats = ctx.exerciseTotals(workout, exercise);
-    const add = (muscle, factor) => {
-      if (!muscle || muscle === 'other') return;
-      map.set(muscle, (map.get(muscle) ?? 0) + stats.effectiveSets * factor);
-    };
-    add(stats.muscles.primary, 1);
-    for (const muscle of stats.muscles.secondary ?? []) add(muscle, 0.5);
-  }
-  return map;
+  return ctx.muscleAttribution(workout);
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
@@ -174,13 +163,23 @@ export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayK
   const sets28 = new Map();
   const lastTrained = new Map();
   const weeklyMap = new Map();
+  const seriesWeeks = Array.from({ length: 8 }, (_, index) => {
+    const weekEnd = addDays(endDay, -(7 - index) * 7);
+    return { weekStart: addDays(weekEnd, -6), weekEnd, values: new Map() };
+  });
+  const seriesStart = seriesWeeks[0].weekStart;
 
   for (const workout of ctx.workouts) {
     const day = dayKey(workout.start_time);
     if (!day || day > endDay) continue;
+    const seriesIndex = day >= seriesStart ? Math.floor(daysBetween(seriesStart, day) / 7) : -1;
     const attribution = muscleAttributionForWorkout(ctx, workout);
     for (const [muscle, sets] of attribution.entries()) {
       if (!lastTrained.has(muscle) || day > lastTrained.get(muscle)) lastTrained.set(muscle, day);
+      if (seriesIndex >= 0 && seriesIndex < seriesWeeks.length) {
+        const values = seriesWeeks[seriesIndex].values;
+        values.set(muscle, (values.get(muscle) ?? 0) + sets);
+      }
       if (day >= startDay && day <= endDay) {
         totals28.set(muscle, (totals28.get(muscle) ?? 0) + sets);
         sets28.set(muscle, (sets28.get(muscle) ?? 0) + 1);
@@ -254,14 +253,19 @@ export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayK
     },
     taxonomy: { fromHevy: ctx.taxonomy.coverage.fromHevy, inferred: ctx.taxonomy.coverage.inferred },
     series: Object.fromEntries(
-      [...allMuscles].filter((muscle) => muscle !== 'other').map((muscle) => [muscle, muscleSeriesFor(ctx, muscle, 8, endDay)]),
+      [...allMuscles].filter((muscle) => muscle !== 'other').map((muscle) => [
+        muscle,
+        seriesWeeks.map((week) => ({
+          weekStart: week.weekStart,
+          weekEnd: week.weekEnd,
+          effectiveSets: round1(week.values.get(muscle) ?? 0),
+        })),
+      ]),
     ),
   };
 }
 
-/** @param {import('../types.js').TrainingContext} ctx */
-export function trainingGaps(ctx, { thresholdDays = GAP_THRESHOLD_DAYS, endDay = todayKey() } = {}) {
-  const balance = muscleBalance(ctx, { endDay });
+function gapsFromBalance(balance, thresholdDays) {
   const gaps = [];
   for (const entry of balance.muscles) {
     const stale = entry.daysSince == null ? true : entry.daysSince >= thresholdDays;
@@ -281,6 +285,11 @@ export function trainingGaps(ctx, { thresholdDays = GAP_THRESHOLD_DAYS, endDay =
     });
   }
   return gaps.sort((a, b) => (b.daysSince ?? 9999) - (a.daysSince ?? 9999));
+}
+
+/** @param {import('../types.js').TrainingContext} ctx */
+export function trainingGaps(ctx, { thresholdDays = GAP_THRESHOLD_DAYS, endDay = todayKey(), balance = null } = {}) {
+  return gapsFromBalance(balance ?? muscleBalance(ctx, { endDay }), thresholdDays);
 }
 
 const TYPE_MUSCLES = {
@@ -315,17 +324,24 @@ function nextSplitType(split) {
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
-export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType = null } = {}) {
+export function recommendToday(ctx, {
+  endDay = todayKey(),
+  limit = 6,
+  forceType = null,
+  balance: providedBalance = null,
+  split: providedSplit = null,
+  repertoire: providedRepertoire = null,
+} = {}) {
   endDay = dayKey(endDay) ?? todayKey();
   limit = Math.min(20, Math.max(1, Math.round(Number(limit) || 6)));
-  const balance = muscleBalance(ctx, { endDay });
-  const split = detectSplit(ctx);
+  const balance = providedBalance ?? muscleBalance(ctx, { endDay });
+  const split = providedSplit ?? detectSplit(ctx);
   const todayIndex = weekdayIndex(endDay);
   const weekdayPlan = split.byWeekday[todayIndex] ?? null;
   const historicalType = weekdayPlan && weekdayPlan.count >= 2 && weekdayPlan.share >= 0.5 ? weekdayPlan.type : null;
   const inferredType = !forceType && !historicalType ? nextSplitType(split) : null;
   const targetType = forceType ?? historicalType ?? inferredType;
-  const repertoire = exerciseList(ctx);
+  const repertoire = providedRepertoire ?? exerciseList(ctx);
   const allowed = targetType ? new Set(TYPE_MUSCLES[targetType] ?? []) : null;
   const repertoireByMuscle = new Map();
   for (const entry of repertoire) {
@@ -456,13 +472,13 @@ export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType 
     exercises: exercises.slice(0, limit * 2),
     rationale,
     restAdvice,
-    gaps: trainingGaps(ctx, { endDay }).slice(0, 6),
+    gaps: gapsFromBalance(balance, GAP_THRESHOLD_DAYS).slice(0, 6),
   };
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
-export function volumeLandmarkReport(ctx, { endDay = todayKey() } = {}) {
-  const balance = muscleBalance(ctx, { endDay });
+export function volumeLandmarkReport(ctx, { endDay = todayKey(), days = BALANCE_WINDOW_DAYS, balance: providedBalance = null } = {}) {
+  const balance = providedBalance ?? muscleBalance(ctx, { endDay, days });
   return {
     windowDays: balance.windowDays,
     muscles: balance.muscles
@@ -483,13 +499,13 @@ export function volumeLandmarkReport(ctx, { endDay = todayKey() } = {}) {
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
-export function antagonistReport(ctx, { endDay = todayKey(), days = BALANCE_WINDOW_DAYS } = {}) {
-  const report = relativeRatios(ctx, endDay, days);
+export function antagonistReport(ctx, { endDay = todayKey(), days = BALANCE_WINDOW_DAYS, balance: providedBalance = null } = {}) {
+  const report = relativeRatios(ctx, endDay, days, providedBalance);
   return report;
 }
 
-function relativeRatios(ctx, endDay, days) {
-  const balance = muscleBalance(ctx, { endDay, days });
+function relativeRatios(ctx, endDay, days, providedBalance = null) {
+  const balance = providedBalance ?? muscleBalance(ctx, { endDay, days });
   const push = balance.balance.pushWeeklySets;
   const pull = balance.balance.pullWeeklySets;
   const upper = balance.balance.upperWeeklySets;

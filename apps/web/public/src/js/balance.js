@@ -1,4 +1,4 @@
-import { $, api, emptyState, escapeHtml, fmtNum, fmtWeight, showToast, state } from './core.js';
+import { $, api, emptyState, escapeHtml, fmtNum, fmtWeight, isStaleRequest, showToast, state } from './core.js';
 
 export function applyBarWidths(container) {
   const nodes = container?.querySelectorAll?.('[data-pct]') ?? [];
@@ -102,6 +102,7 @@ export async function loadBalance() {
         )
         .join('') || '<p class="fineprint">Nothing stale — every tracked muscle was trained recently.</p>';
   } catch (err) {
+    if (isStaleRequest(err)) return;
     showToast(`Could not load balance: ${err.message}`, 'error');
   }
 }

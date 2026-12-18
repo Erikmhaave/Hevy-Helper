@@ -17,12 +17,62 @@ function keyFromSecret(secret, salt) {
   return crypto.scryptSync(String(secret), salt, 32);
 }
 
+function keyFromSecretAsync(secret, salt) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(secret), salt, 32, (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+}
+
+function temporaryFile(file) {
+  return `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+}
+
+function writeFileAtomicSync(file, payload) {
+  const tmp = temporaryFile(file);
+  try {
+    fs.writeFileSync(tmp, payload, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+async function writeFileAtomic(file, payload) {
+  const tmp = temporaryFile(file);
+  try {
+    await fs.promises.writeFile(tmp, payload, { mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } finally {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
 export function encryptJson(obj, secret) {
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
   const key = keyFromSecret(secret, salt);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const plain = Buffer.from(JSON.stringify(obj), 'utf8');
+  const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return JSON.stringify({
+    v: 2,
+    salt: salt.toString('hex'),
+    iv: iv.toString('hex'),
+    tag: tag.toString('hex'),
+    data: enc.toString('hex'),
+  });
+}
+
+async function encryptJsonAsync(obj, secret) {
+  const plain = Buffer.from(JSON.stringify(obj), 'utf8');
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = await keyFromSecretAsync(secret, salt);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
   return JSON.stringify({
@@ -48,12 +98,74 @@ export function decryptJson(payload, secret) {
   return JSON.parse(dec.toString('utf8'));
 }
 
+class FileStore {
+  #file;
+  #data;
+  #serializeSync;
+  #serializeAsync;
+  #version = 0;
+  #persistedVersion = 0;
+  #writer = /** @type {Promise<void> | null} */ (null);
+
+  constructor(file, data, serializeSync, serializeAsync) {
+    this.#file = file;
+    this.#data = data;
+    this.#serializeSync = serializeSync;
+    this.#serializeAsync = serializeAsync;
+  }
+
+  updateSync(mutator) {
+    if (this.#writer) throw new Error(`Cannot synchronously write ${this.#file} while an async write is pending`);
+    mutator();
+    this.#version += 1;
+    const version = this.#version;
+    const payload = this.#serializeSync(this.#data);
+    writeFileAtomicSync(this.#file, payload);
+    this.#persistedVersion = version;
+  }
+
+  updateAsync(mutator) {
+    mutator();
+    this.#version += 1;
+    return this.#ensureWriter();
+  }
+
+  #ensureWriter() {
+    if (!this.#writer) {
+      this.#writer = this.#drain().finally(() => {
+        this.#writer = null;
+      });
+    }
+    return this.#writer;
+  }
+
+  async #drain() {
+    while (this.#persistedVersion < this.#version) {
+      const version = this.#version;
+      const payload = await this.#serializeAsync(this.#data);
+      await writeFileAtomic(this.#file, payload);
+      this.#persistedVersion = version;
+    }
+  }
+
+  flush() {
+    if (!this.#writer && this.#persistedVersion < this.#version) this.#ensureWriter();
+    return this.#writer ?? Promise.resolve();
+  }
+}
+
 export class SecureFileStore {
   constructor(filename, secret) {
     ensureDataDir();
     this.file = path.join(DATA_DIR, filename);
     this.secret = secret;
     this.data = this.#load();
+    this.writer = new FileStore(
+      this.file,
+      this.data,
+      (data) => encryptJson(data, this.secret),
+      (data) => encryptJsonAsync(data, this.secret),
+    );
   }
 
   #load() {
@@ -80,19 +192,31 @@ export class SecureFileStore {
   }
 
   set(key, value) {
-    this.data[key] = value;
-    this.#persist();
+    this.writer.updateSync(() => {
+      this.data[key] = value;
+    });
+  }
+
+  setAsync(key, value) {
+    return this.writer.updateAsync(() => {
+      this.data[key] = value;
+    });
   }
 
   delete(key) {
-    delete this.data[key];
-    this.#persist();
+    this.writer.updateSync(() => {
+      delete this.data[key];
+    });
   }
 
-  #persist() {
-    const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, encryptJson(this.data, this.secret), { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+  deleteAsync(key) {
+    return this.writer.updateAsync(() => {
+      delete this.data[key];
+    });
+  }
+
+  flush() {
+    return this.writer.flush();
   }
 }
 
@@ -102,6 +226,12 @@ export class JsonCache {
     this.file = path.join(DATA_DIR, filename);
     this.secret = secret;
     this.data = this.#load();
+    this.writer = new FileStore(
+      this.file,
+      this.data,
+      (data) => this.secret ? encryptJson(data, this.secret) : JSON.stringify(data),
+      async (data) => this.secret ? encryptJsonAsync(data, this.secret) : JSON.stringify(data),
+    );
   }
 
   #load() {
@@ -133,10 +263,18 @@ export class JsonCache {
   }
 
   set(key, value) {
-    this.data[key] = value;
-    const tmp = this.file + '.tmp';
-    const payload = this.secret ? encryptJson(this.data, this.secret) : JSON.stringify(this.data);
-    fs.writeFileSync(tmp, payload, { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    this.writer.updateSync(() => {
+      this.data[key] = value;
+    });
+  }
+
+  setAsync(key, value) {
+    return this.writer.updateAsync(() => {
+      this.data[key] = value;
+    });
+  }
+
+  flush() {
+    return this.writer.flush();
   }
 }

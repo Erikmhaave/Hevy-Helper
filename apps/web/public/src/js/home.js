@@ -1,4 +1,4 @@
-import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, isAllowedProfileImage, showToast, state } from './core.js';
+import { $, api, deltaChip, emptyOverview, escapeHtml, fmtDate, fmtDateTime, fmtHours, fmtInt, fmtNum, fmtVolume, fmtWeight, formatRecord, isAllowedProfileImage, isStaleRequest, showToast, state } from './core.js';
 import { volumeChart, weekdayStrip, renderBarChart, SVG } from './charts.js';
 
 function applyBootstrap(data) {
@@ -25,9 +25,8 @@ function applyBootstrap(data) {
     },
   );
   weekdayStrip($('weekday-strip'), data.overview.weekdays);
-  renderQuality(data.quality);
-  renderGoals(data.goals);
-  if (data.split) state.split = data.split;
+  loadQuality();
+  loadGoals();
   loadRecent();
   loadRecords();
 }
@@ -42,7 +41,26 @@ export async function loadHome() {
     }
     applyBootstrap(data);
   } catch (err) {
+    if (isStaleRequest(err)) return;
     showToast(`Could not load dashboard: ${err.message}`, 'error');
+  }
+}
+
+async function loadQuality() {
+  try {
+    renderQuality(await api('/api/quality'));
+  } catch (err) {
+    if (isStaleRequest(err)) return;
+    $('quality-card').innerHTML = '<p class="empty">Could not load data-quality checks.</p>';
+  }
+}
+
+async function loadGoals() {
+  try {
+    renderGoals(await api('/api/goals'));
+  } catch (err) {
+    if (isStaleRequest(err)) return;
+    $('goals-card').innerHTML = '<p class="empty">Could not load goals.</p>';
   }
 }
 
@@ -235,7 +253,8 @@ async function loadRecent() {
         </div>`,
       )
       .join('');
-  } catch {
+  } catch (err) {
+    if (isStaleRequest(err)) return;
     el.innerHTML = '<p class="empty">Sync your data to see recent workouts.</p>';
   }
 }
@@ -244,6 +263,7 @@ export async function loadRecords() {
   const home = $('records-list');
   try {
     const data = await api(`/api/records?days=${state.recordsDays}`);
+    const recordsPage = state.currentPage === 'records';
     if (home) {
       const items = (data.recent ?? []).slice(0, 6);
       home.innerHTML = items.length
@@ -256,7 +276,7 @@ export async function loadRecords() {
         : '<p class="empty">No PRs in this window.</p>';
     }
     const table = $('records-table');
-    if (table) {
+    if (table && recordsPage) {
       const head = `<div class="balance-row records-row records-head" aria-hidden="true">
         <span class="balance-muscle">Exercise</span>
         <span class="balance-value">Best</span>
@@ -279,7 +299,7 @@ export async function loadRecords() {
         .join('');
     }
     const timeline = $('records-timeline');
-    if (timeline) {
+    if (timeline && recordsPage) {
       timeline.innerHTML = (data.recent ?? []).length
         ? data.recent
             .map(
@@ -292,7 +312,8 @@ export async function loadRecords() {
             .join('')
         : `<p class="empty">No PRs in this window.</p>`;
     }
-  } catch {
+  } catch (err) {
+    if (isStaleRequest(err)) return;
     if (home) home.innerHTML = '<p class="empty">Sync your data to see PRs.</p>';
   }
 }

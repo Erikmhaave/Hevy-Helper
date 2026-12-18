@@ -1,4 +1,4 @@
-import { $, api, emptyState, escapeHtml, fmtNum, fmtWeight, showToast } from './core.js';
+import { $, api, emptyState, escapeHtml, fmtNum, fmtWeight, isStaleRequest, showToast } from './core.js';
 
 export async function loadToday() {
   try {
@@ -48,6 +48,7 @@ export async function loadToday() {
         )
         .join('') || '';
   } catch (err) {
+    if (isStaleRequest(err)) return;
     showToast(`Could not build today's session: ${err.message}`, 'error');
   }
 }

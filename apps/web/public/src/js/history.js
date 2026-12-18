@@ -1,4 +1,4 @@
-import { $, api, emptyState, escapeHtml, fmtDateTime, fmtHours, fmtNum, fmtVolume, fmtWeight, state } from './core.js';
+import { $, api, emptyState, escapeHtml, fmtDateTime, fmtHours, fmtNum, fmtVolume, fmtWeight, isStaleRequest, state } from './core.js';
 
 function rpeCell(rpe) {
   if (rpe == null || rpe === '') return '—';
@@ -21,6 +21,7 @@ export async function loadWorkouts() {
   try {
     data = await api(`/api/workouts?${params}`);
   } catch (err) {
+    if (isStaleRequest(err)) return;
     el.innerHTML = emptyState(`Could not load workouts: ${err.message}`);
     $('page-info').textContent = '';
     return;
@@ -30,19 +31,27 @@ export async function loadWorkouts() {
   } else {
     el.innerHTML = data.workouts
       .map(
-        (workout) => `<div class="workout-item">
+        (workout, index) => `<div class="workout-item">
         <div class="workout-head" role="button" tabindex="0" aria-label="Toggle workout details">
           <span class="workout-title">${escapeHtml(workout.title || 'Workout')}</span>
           <span class="workout-summary">${workout.stats.sets} sets · ${fmtVolume(workout.stats.volumeKg)}${workout.stats.durationMin ? ` · ${fmtHours(workout.stats.durationMin)}` : ''}${workout.stats.avgRpe ? ` · RPE ${workout.stats.avgRpe}` : ''}${workout.stats.cardioMinutes ? ` · ${workout.stats.cardioMinutes}m cardio` : ''}</span>
           <span class="workout-date">${fmtDateTime(workout.start_time)}</span>
           <span class="chevron">›</span>
         </div>
-        <div class="workout-detail">${renderWorkoutDetail(workout)}</div>
+        <div class="workout-detail" data-loaded="${index === 0 ? '1' : '0'}">${index === 0 ? renderWorkoutDetail(workout) : ''}</div>
       </div>`,
       )
       .join('');
-    el.querySelectorAll('.workout-head').forEach((head) => {
-      const toggle = () => head.parentElement.classList.toggle('open');
+    el.querySelectorAll('.workout-head').forEach((head, index) => {
+      const toggle = () => {
+        const card = head.parentElement;
+        const open = card.classList.toggle('open');
+        const detail = card.querySelector('.workout-detail');
+        if (open && detail.dataset.loaded !== '1') {
+          detail.innerHTML = renderWorkoutDetail(data.workouts[index]);
+          detail.dataset.loaded = '1';
+        }
+      };
       head.addEventListener('click', toggle);
       head.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' || event.key === ' ') {

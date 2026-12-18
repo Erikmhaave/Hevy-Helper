@@ -2,11 +2,13 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { authorizeUrl, exchangeCode, HevyClient, ScopeError } from './lib/hevy.js';
 import { SecureFileStore, JsonCache } from './lib/store.js';
-import { workoutStats } from './lib/analytics.js';
-import { exerciseDetailFor, personalRecordsFor, recordTimeline, allTimeRecords } from './lib/exercises.js';
+import { workoutPage } from './lib/analytics.js';
 import { SYSTEM_PROMPT, TOOL_DEFINITIONS, createToolRunner, estimateTokens } from './lib/coach.js';
 import {
   AiProtocolError,
@@ -17,12 +19,8 @@ import {
   validateToolCalls,
 } from './lib/ai-protocol.js';
 import { getDerived, invalidateDerived } from './lib/derived.js';
-import { muscleBalance, recommendToday, detectSplit, trainingGaps, volumeLandmarkReport, antagonistReport } from './lib/balance.js';
-import { comparePeriods, relativeStrengthReport } from './lib/period.js';
-import { dataQuality } from './lib/insights.js';
-import { routineAdherence } from './lib/routines.js';
 import { goalProgress, sanitizeGoals } from './lib/goals.js';
-import { buildReportHtml, exportCsv, exportJson } from './lib/report.js';
+import { buildReportHtml, exportCsvRows, exportJsonChunks } from './lib/report.js';
 import { dayKey, todayKey } from './lib/util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -157,7 +155,7 @@ function getSession(req) {
   const session = sessions.get(sid);
   if (!session) return null;
   if (session.createdAt && Date.now() - session.createdAt > SESSION_MAX_AGE_MS) {
-    sessions.delete(sid);
+    sessions.deleteAsync(sid).catch((err) => console.error(`Could not remove expired session: ${err?.message ?? 'write failed'}`));
     pruneClientStates();
     return null;
   }
@@ -171,25 +169,29 @@ function makeClient(session) {
     state = { tokens: session.tokens, client: null };
     const client = new HevyClient(
       () => state.tokens,
-      (tokens) => {
+      async (tokens) => {
         state.tokens = tokens;
+        const writes = [];
         for (const sid of sessions.keys()) {
           const current = sessions.get(sid);
           if (current && userKey(current) === key) {
             current.tokens = tokens;
-            sessions.set(sid, current);
+            writes.push(sessions.setAsync(sid, current));
           }
         }
         session.tokens = tokens;
+        await Promise.all(writes);
       },
       config.clientId,
       config.clientSecret,
-      () => {
+      async () => {
+        const writes = [];
         for (const sid of sessions.keys()) {
           const current = sessions.get(sid);
-          if (current && userKey(current) === key) sessions.delete(sid);
+          if (current && userKey(current) === key) writes.push(sessions.deleteAsync(sid));
         }
         clientStates.delete(key);
+        await Promise.all(writes);
       },
     );
     state.client = client;
@@ -208,7 +210,7 @@ function getCached(session) {
 }
 
 function setCached(session, value) {
-  cache.set(userKey(session), value);
+  return cache.setAsync(userKey(session), value);
 }
 
 const isHttps = config.redirectUri.startsWith('https://');
@@ -261,25 +263,56 @@ function rejectInvalidCsrf(req, res) {
   return true;
 }
 
-function sendJson(res, status, obj, headers = {}) {
-  const body = JSON.stringify(obj);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    ...SECURITY_HEADERS,
-    ...headers,
-  });
-  res.end(body);
+function acceptsGzip(req) {
+  let gzip = -1;
+  let wildcard = -1;
+  for (const entry of String(req.headers['accept-encoding'] ?? '').split(',')) {
+    const [rawName, ...params] = entry.trim().toLowerCase().split(';');
+    const name = rawName.trim();
+    const qParam = params.map((param) => param.trim()).find((param) => param.startsWith('q='));
+    const quality = qParam ? Number(qParam.slice(2)) : 1;
+    if (name === 'gzip') gzip = Number.isFinite(quality) ? quality : 0;
+    else if (name === '*') wildcard = Number.isFinite(quality) ? quality : 0;
+  }
+  return (gzip >= 0 ? gzip : Math.max(0, wildcard)) > 0;
 }
 
-function sendText(res, status, text, contentType, headers = {}) {
+function sendBuffer(req, res, status, body, contentType, headers = {}) {
+  const buffer = Buffer.isBuffer(body) ? body : Buffer.from(String(body));
+  const gzip = buffer.length >= 1024 && acceptsGzip(req);
   res.writeHead(status, {
     'Content-Type': contentType,
     'Cache-Control': 'no-store',
+    Vary: 'Accept-Encoding',
+    ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
     ...SECURITY_HEADERS,
     ...headers,
   });
-  res.end(text);
+  if (!gzip) {
+    res.end(buffer);
+    return;
+  }
+  zlib.gzip(buffer, (err, compressed) => {
+    if (err) {
+      res.destroy(err);
+      return;
+    }
+    res.end(compressed);
+  });
+}
+
+function sendJson(res, status, obj, headers = {}) {
+  sendBuffer(res.req, res, status, JSON.stringify(obj), 'application/json; charset=utf-8', headers);
+}
+
+function sendText(res, status, text, contentType, headers = {}) {
+  sendBuffer(res.req, res, status, text, contentType, headers);
+}
+
+async function sendChunks(req, res, chunks) {
+  const source = Readable.from(chunks);
+  if (acceptsGzip(req)) await pipeline(source, zlib.createGzip(), res);
+  else await pipeline(source, res);
 }
 
 function readRawBody(req, limit = 512 * 1024) {
@@ -494,7 +527,7 @@ async function doSyncUserData(session, reasons) {
     scopeWarnings: [...warningMap.values()],
     lastSyncReasons: reasons,
   };
-  cache.set(key, data);
+  await cache.setAsync(key, data);
   invalidateDerived(key);
   return data;
 }
@@ -539,13 +572,13 @@ async function processWebhookQueue() {
         if (data.syncWarnings.some((warning) => warning.path.startsWith('/workouts'))) {
           throw new Error('Workout sync is incomplete');
         }
-        webhookStore.set(key, { ...record, status: 'completed', completedAt: new Date().toISOString(), lastError: null });
+        await webhookStore.setAsync(key, { ...record, status: 'completed', completedAt: new Date().toISOString(), lastError: null });
       } catch (err) {
         const attempts = (record.attempts ?? 0) + 1;
         const delay = Math.min(900_000, 1000 * 2 ** (attempts - 1));
         const nextAttemptAt = Date.now() + delay;
         retryAt = Math.min(retryAt, nextAttemptAt);
-        webhookStore.set(key, {
+        await webhookStore.setAsync(key, {
           ...record,
           attempts,
           nextAttemptAt,
@@ -662,10 +695,10 @@ function readChat(session) {
   return { messages, updatedAt: stored?.updatedAt ?? null };
 }
 
-function appendChat(session, entries) {
+async function appendChat(session, entries) {
   const current = readChat(session);
   const messages = [...current.messages, ...entries].slice(-config.chatHistoryLimit);
-  chatStore.set(userKey(session), { messages, updatedAt: new Date().toISOString() });
+  await chatStore.setAsync(userKey(session), { messages, updatedAt: new Date().toISOString() });
   return messages;
 }
 
@@ -702,9 +735,9 @@ async function runAnalyze(req, res, session) {
 
   const goals = goalStoreFor(session);
   const runner = createToolRunner(cached, { userKey: key, goals });
-  const ownedMessages = appendChat(session, [
+  const ownedMessages = (await appendChat(session, [
     { role: 'user', content: message, at: new Date().toISOString() },
-  ]).filter((entry) => entry.content).slice(-30).map((entry) => ({ role: entry.role, content: entry.content }));
+  ])).filter((entry) => entry.content).slice(-30).map((entry) => ({ role: entry.role, content: entry.content }));
   /** @type {Array<Record<string, unknown>>} */
   const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...ownedMessages];
 
@@ -866,7 +899,7 @@ async function runAnalyze(req, res, session) {
         : '');
     latestContent = answer;
     const responseMeta = meta();
-    appendChat(session, [
+    await appendChat(session, [
       { role: 'assistant', content: answer, at: new Date().toISOString(), toolCalls: toolLog, meta: responseMeta },
     ]);
     emit({ meta: responseMeta });
@@ -881,7 +914,7 @@ async function runAnalyze(req, res, session) {
         ? err.message
         : 'Mistral request failed';
     const responseMeta = meta();
-    appendChat(session, [
+    await appendChat(session, [
       { role: 'assistant', content: latestContent, error: message, at: new Date().toISOString(), toolCalls: toolLog, meta: responseMeta },
     ]);
     if (!streamStarted && !res.headersSent) {
@@ -1005,21 +1038,14 @@ async function handleBootstrap(req, res, session, url) {
     });
   }
   const derived = getDerived(cached, userKey(session));
-  const overview = derived.overview();
-  const quality = derived.quality();
   return sendJson(res, 200, {
     loggedIn: true,
     ready: true,
     me: { username: session.tokens?.username ?? null, profilePic: session.tokens?.profile_pic ?? null },
-    overview,
+    overview: derived.overview(),
     compare: derived.compare(28),
-    measurements: [...cached.measurements].slice(0, 120),
     syncStatus: cachedSummary(cached),
     syncError,
-    quality: { score: quality.score, grade: quality.grade, issues: quality.issues.length },
-    split: derived.split(),
-    today: { focus: derived.today().focus.slice(0, 2), weekday: derived.today().weekday },
-    goals: goalsPayload(session, cached),
     features: features(session),
   });
 }
@@ -1180,24 +1206,7 @@ const routes = {
     }
     const page = clampInt(url.searchParams.get('page'), 1, 1, 100000);
     const pageSize = clampInt(url.searchParams.get('pageSize'), 20, 5, 50);
-    let list = ctx.workouts.map((workout) => ({ ...workout, stats: workoutStats(workout, { templates: ctx.taxonomy }) }));
-    if (query) {
-      list = list.filter(
-        (workout) =>
-          (workout.title || '').toLowerCase().includes(query) ||
-          (workout.exercises ?? []).some((exercise) => (exercise.title || '').toLowerCase().includes(query)),
-      );
-    }
-    if (from) list = list.filter((workout) => (dayKey(workout.start_time) ?? '') >= from);
-    if (to) list = list.filter((workout) => (dayKey(workout.start_time) ?? '') <= to);
-    const start = (page - 1) * pageSize;
-    sendJson(res, 200, {
-      total: list.length,
-      page,
-      pageSize,
-      pageCount: Math.max(1, Math.ceil(list.length / pageSize)),
-      workouts: list.slice(start, start + pageSize),
-    });
+    sendJson(res, 200, workoutPage(ctx, { query, from, to, page, pageSize }));
   },
 
   'GET /api/workouts/detail': (req, res, session, url) => {
@@ -1235,9 +1244,9 @@ const routes = {
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const derived = getDerived(cached, userKey(session));
     const key = url.searchParams.get('key') || '';
-    const detail = exerciseDetailFor(derived.ctx, key);
+    const detail = derived.exercise(key);
     if (!detail) return sendJson(res, 404, { error: 'Exercise not found' });
-    sendJson(res, 200, { ...detail, records: personalRecordsFor(derived.ctx, key) });
+    sendJson(res, 200, { ...detail, records: derived.exerciseRecords(key) });
   },
 
   'GET /api/records': (req, res, session, url) => {
@@ -1246,8 +1255,8 @@ const routes = {
     const derived = getDerived(cached, userKey(session));
     const days = clampInt(url.searchParams.get('days'), 0, 0, 3650);
     sendJson(res, 200, {
-      recent: recordTimeline(derived.ctx, { limit: 20, days }),
-      allTime: allTimeRecords(derived.ctx),
+      recent: derived.timeline(days, 20),
+      allTime: derived.records(),
     });
   },
 
@@ -1258,7 +1267,7 @@ const routes = {
     const goals = goalStoreFor(session);
     sendJson(res, 200, {
       ...derived.progress({ heightCm: goals.heightCm, targetWeightKg: goals.bodyweightGoalKg }),
-      relativeStrength: relativeStrengthReport(derived.ctx),
+      relativeStrength: derived.relative(),
     });
   },
 
@@ -1268,11 +1277,11 @@ const routes = {
     const derived = getDerived(cached, userKey(session));
     const days = clampInt(url.searchParams.get('days'), 28, 7, 120);
     sendJson(res, 200, {
-      balance: muscleBalance(derived.ctx, { days }),
-      landmarks: volumeLandmarkReport(derived.ctx),
-      antagonists: antagonistReport(derived.ctx),
-      split: detectSplit(derived.ctx),
-      gaps: trainingGaps(derived.ctx),
+      balance: derived.balance(days),
+      landmarks: derived.landmarks(days),
+      antagonists: derived.antagonists(days),
+      split: derived.split(),
+      gaps: derived.gaps(),
       relativeStrength: derived.relative(),
     });
   },
@@ -1283,7 +1292,7 @@ const routes = {
     const derived = getDerived(cached, userKey(session));
     const forceType = url.searchParams.get('type');
     const allowed = ['push', 'pull', 'legs', 'upper', 'lower', 'full'];
-    sendJson(res, 200, recommendToday(derived.ctx, { forceType: allowed.includes(forceType) ? forceType : null }));
+    sendJson(res, 200, derived.today(allowed.includes(forceType) ? forceType : null));
   },
 
   'GET /api/compare': (req, res, session, url) => {
@@ -1291,21 +1300,21 @@ const routes = {
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const derived = getDerived(cached, userKey(session));
     const days = clampInt(url.searchParams.get('days'), 28, 7, 180);
-    sendJson(res, 200, comparePeriods(derived.ctx, days));
+    sendJson(res, 200, derived.compare(days));
   },
 
   'GET /api/quality': (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const derived = getDerived(cached, userKey(session));
-    sendJson(res, 200, dataQuality(derived.ctx));
+    sendJson(res, 200, derived.quality());
   },
 
   'GET /api/routines': (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const derived = getDerived(cached, userKey(session));
-    sendJson(res, 200, routineAdherence(derived.ctx));
+    sendJson(res, 200, derived.routines());
   },
 
   'GET /api/goals': (req, res, session) => {
@@ -1319,7 +1328,7 @@ const routes = {
     const body = await readBody(req);
     const previous = goalsStore.get(userKey(session)) ?? {};
     const next = sanitizeGoals(body ?? {}, previous);
-    goalsStore.set(userKey(session), next);
+    await goalsStore.setAsync(userKey(session), next);
     sendJson(res, 200, cached ? goalsPayload(session, cached) : { goals: next, hasGoals: true });
   },
 
@@ -1327,9 +1336,9 @@ const routes = {
     sendJson(res, 200, readChat(session));
   },
 
-  'DELETE /api/chat': (req, res, session) => {
+  'DELETE /api/chat': async (req, res, session) => {
     if (aiActiveConversations.has(userKey(session))) return sendJson(res, 409, { error: 'Stop the active AI request before clearing the conversation' });
-    chatStore.delete(userKey(session));
+    await chatStore.deleteAsync(userKey(session));
     sendJson(res, 200, { ok: true });
   },
 
@@ -1339,31 +1348,43 @@ const routes = {
     const key = String(body.key ?? '').trim();
     if (!key || key.length > 512) return sendJson(res, 400, { error: 'A key between 1 and 512 characters is required' });
     session.mistralKey = key;
-    sessions.set(session.sid, session);
+    await sessions.setAsync(session.sid, session);
     sendJson(res, 200, { ok: true, keyInSession: true });
   },
 
-  'DELETE /api/key': (req, res, session) => {
+  'DELETE /api/key': async (req, res, session) => {
     delete session.mistralKey;
-    sessions.set(session.sid, session);
+    await sessions.setAsync(session.sid, session);
     sendJson(res, 200, { ok: true });
   },
 
-  'GET /api/export.json': (req, res, session) => {
+  'GET /api/export.json': async (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
-    sendText(res, 200, exportJson(cached), 'application/json', {
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
       'Content-Disposition': `attachment; filename="hevy-helper-${todayKey()}.json"`,
+      'Cache-Control': 'no-store',
+      Vary: 'Accept-Encoding',
+      ...(acceptsGzip(req) ? { 'Content-Encoding': 'gzip' } : {}),
+      ...SECURITY_HEADERS,
     });
+    await sendChunks(req, res, exportJsonChunks(cached));
   },
 
-  'GET /api/export.csv': (req, res, session) => {
+  'GET /api/export.csv': async (req, res, session) => {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const derived = getDerived(cached, userKey(session));
-    sendText(res, 200, exportCsv(derived.ctx), 'text/csv; charset=utf-8', {
+    res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="hevy-helper-sets-${todayKey()}.csv"`,
+      'Cache-Control': 'no-store',
+      Vary: 'Accept-Encoding',
+      ...(acceptsGzip(req) ? { 'Content-Encoding': 'gzip' } : {}),
+      ...SECURITY_HEADERS,
     });
+    await sendChunks(req, res, exportCsvRows(derived.ctx));
   },
 
   'GET /api/report.html': (req, res, session) => {
@@ -1374,11 +1395,11 @@ const routes = {
     const html = buildReportHtml({
       overview: derived.overview(),
       progress: derived.progress({ heightCm: goals.heightCm, targetWeightKg: goals.bodyweightGoalKg }),
-      balance: muscleBalance(derived.ctx),
+      balance: derived.balance(),
       quality: derived.quality(),
       goals: goalsPayload(session, cached),
       routines: derived.routines(),
-      records: recordTimeline(derived.ctx, { limit: 12 }),
+      records: derived.timeline(0, 12),
       compare: derived.compare(28),
     });
     sendText(res, 200, html, 'text/html; charset=utf-8', {
@@ -1423,10 +1444,10 @@ const routes = {
         const measurements = [saved, ...(cached.measurements ?? []).filter((entry) => dayKey(entry.date) !== date)].sort(
           (a, b) => String(b.date).localeCompare(String(a.date)),
         );
-        setCached(session, { ...cached, measurements, measurementsSyncedAt: new Date().toISOString(), syncedAt: cached.syncedAt });
+        await setCached(session, { ...cached, measurements, measurementsSyncedAt: new Date().toISOString(), syncedAt: cached.syncedAt });
         invalidateDerived(userKey(session));
       } else if (cached) {
-        setCached(session, { ...cached, measurementsSyncedAt: null });
+        await setCached(session, { ...cached, measurementsSyncedAt: null });
         invalidateDerived(userKey(session));
       }
       sendJson(res, 200, { ok: true, measurement: saved, upstream: result ?? null, cacheWarning: cacheWarning || null });
@@ -1489,7 +1510,7 @@ const routes = {
     const client = makeClient(session);
     try {
       const result = await client.createRoutine({ routine: { title, notes, exercises } });
-      setCached(session, { ...cached, routinesSyncedAt: null });
+      await setCached(session, { ...cached, routinesSyncedAt: null });
       invalidateDerived(userKey(session));
       sendJson(res, 200, { ok: true, routine: result ?? null });
     } catch (err) {
@@ -1541,7 +1562,7 @@ const HELP_ROUTES = [
       const key = `${userId}:${workoutId}`;
       const existing = webhookStore.get(key);
       if (!existing) {
-        webhookStore.set(key, {
+        await webhookStore.setAsync(key, {
           userId,
           workoutId,
           status: 'pending',
@@ -1580,7 +1601,7 @@ const server = http.createServer(async (req, res) => {
       }
       const state = crypto.randomBytes(24).toString('hex');
       const sid = crypto.randomUUID();
-      sessions.set(sid, { tokens: null, state, createdAt: Date.now() });
+      await sessions.setAsync(sid, { tokens: null, state, createdAt: Date.now() });
       res.writeHead(302, {
         Location: authorizeUrl(config.clientId, config.redirectUri, state),
         'Set-Cookie': `hh_sid=${sid}; ${cookieFlags()}; Max-Age=${SESSION_MAX_AGE_MS / 1000}`,
@@ -1629,8 +1650,8 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
       const authenticatedSid = crypto.randomUUID();
-      sessions.delete(session.sid);
-      sessions.set(authenticatedSid, {
+      await sessions.deleteAsync(session.sid);
+      await sessions.setAsync(authenticatedSid, {
         tokens: {
           access_token: tokens.access_token,
           refresh_token: tokens.refresh_token,
@@ -1655,7 +1676,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
       if (rejectInvalidCsrf(req, res)) return;
       const session = getSession(req);
-      if (session) sessions.delete(session.sid);
+      if (session) await sessions.deleteAsync(session.sid);
       pruneClientStates();
       res.writeHead(302, {
         Location: '/',
@@ -1683,8 +1704,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(403);
       return res.end('Forbidden');
     }
-    fs.readFile(resolved, (err, content) => {
-      if (err) {
+    fs.stat(resolved, (err, stat) => {
+      if (err || !stat?.isFile()) {
         if (!authed) {
           res.writeHead(302, { Location: '/', ...SECURITY_HEADERS });
           return res.end();
@@ -1692,12 +1713,32 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(404, { 'Content-Type': 'text/plain', ...SECURITY_HEADERS });
         return res.end('Not found');
       }
+      const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+      const revalidated = String(req.headers['if-none-match'] ?? '')
+        .split(',')
+        .map((value) => value.trim().replace(/^W\//, ''))
+        .some((value) => value === '*' || value === etag);
+      if (revalidated) {
+        res.writeHead(304, { 'Cache-Control': 'no-cache', ETag: etag, ...SECURITY_HEADERS });
+        res.end();
+        return;
+      }
+      const extension = path.extname(resolved);
+      const compressible = ['.html', '.js', '.css', '.svg', '.json', '.webmanifest'].includes(extension);
+      const gzip = compressible && stat.size >= 1024 && acceptsGzip(req);
       res.writeHead(200, {
-        'Content-Type': MIME[path.extname(resolved)] || 'application/octet-stream',
+        'Content-Type': MIME[extension] || 'application/octet-stream',
         'Cache-Control': 'no-cache',
+        ETag: etag,
+        Vary: 'Accept-Encoding',
+        ...(gzip ? { 'Content-Encoding': 'gzip' } : { 'Content-Length': stat.size }),
         ...SECURITY_HEADERS,
       });
-      res.end(content);
+      const source = fs.createReadStream(resolved);
+      const streaming = gzip ? pipeline(source, zlib.createGzip(), res) : pipeline(source, res);
+      streaming.catch((streamError) => {
+        if (!res.destroyed) res.destroy(streamError);
+      });
     });
   } catch (err) {
     console.error(err);
@@ -1724,3 +1765,23 @@ server.listen(config.port, config.host, () => {
   }
   console.log(`Hevy Helper running at http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`);
 });
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  server.close();
+  const results = await Promise.allSettled([
+    sessions.flush(),
+    cache.flush(),
+    goalsStore.flush(),
+    chatStore.flush(),
+    webhookStore.flush(),
+  ]);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) console.error(`Failed to flush data during shutdown: ${failure.reason?.message ?? 'unknown error'}`);
+  process.exit(failure ? 1 : 0);
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

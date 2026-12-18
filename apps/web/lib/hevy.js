@@ -192,7 +192,7 @@ export class HevyClient {
     if (!this.refreshing) {
       const tokens = this.getTokens();
       this.refreshing = refreshTokens(tokens.refresh_token, this.clientId, this.clientSecret)
-        .then((t) => {
+        .then(async (t) => {
           const expiresIn = Number(t.expires_in ?? 3600);
           if (!t.access_token || !(t.refresh_token ?? tokens.refresh_token) || !Number.isFinite(expiresIn) || expiresIn <= 0) {
             throw new Error('Invalid refreshed token response');
@@ -203,11 +203,11 @@ export class HevyClient {
             refresh_token: t.refresh_token ?? tokens.refresh_token,
             expires_at: Date.now() + expiresIn * 1000,
           };
-          this.saveTokens(merged);
+          await this.saveTokens(merged);
           return merged.access_token;
         })
-        .catch((err) => {
-          if (err?.authFailure) this.onAuthFailure?.(err);
+        .catch(async (err) => {
+          if (err?.authFailure) await this.onAuthFailure?.(err);
           throw err;
         })
         .finally(() => {

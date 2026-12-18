@@ -1,4 +1,4 @@
-import { $, api, escapeHtml, fmtDateTime, requestHeaders, showToast } from './core.js';
+import { $, api, escapeHtml, fmtDateTime, isStaleRequest, requestHeaders, showToast } from './core.js';
 import { renderMarkdown } from './markdown.js';
 import { SseParser } from './sse.js';
 
@@ -90,6 +90,7 @@ export async function loadAiPreview() {
         .join('')}</ul></details>
       <p class="fineprint">Key storage: ${escapeHtml(preview.privacy.keyStorage)}. Chat persistence: ${escapeHtml(preview.privacy.chatPersistence)}.</p>`;
   } catch (err) {
+    if (isStaleRequest(err)) return;
     $('ai-inspector-body').innerHTML = `<p class="fineprint">${escapeHtml(err.message)}</p>`;
   }
 }
