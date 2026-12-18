@@ -86,15 +86,24 @@ export function normalizeSet(set, context = {}) {
   const kind = context.kind ?? 'weighted';
 
   let weightKg = loggedWeight;
+  let loadComplete = loggedWeight >= 0 && reps >= 0;
   if (kind === 'bodyweight' || kind === 'assisted') {
-    if (bodyweightKg > 0) {
-      weightKg = kind === 'assisted' ? Math.max(0, bodyweightKg - loggedWeight) : bodyweightKg + loggedWeight;
-    } else if (loggedWeight > 0) {
-      weightKg = loggedWeight;
+    if (bodyweightKg > 0 && loggedWeight >= 0) {
+      loadComplete = kind !== 'assisted' || loggedWeight <= bodyweightKg;
+      weightKg = loadComplete
+        ? kind === 'assisted'
+          ? bodyweightKg - loggedWeight
+          : bodyweightKg + loggedWeight
+        : 0;
+    } else {
+      weightKg = 0;
+      loadComplete = false;
     }
+  } else if (!loadComplete) {
+    weightKg = 0;
   }
 
-  const volumeKg = kind === 'timed' || kind === 'distance' ? 0 : weightKg * reps;
+  const volumeKg = kind === 'timed' || kind === 'distance' || !loadComplete ? 0 : weightKg * reps;
   const credited = WORKING_SET_TYPES.has(type);
   const effectiveSets = credited ? stimulusCredit(rpe) : 0;
 
@@ -107,6 +116,9 @@ export function normalizeSet(set, context = {}) {
     rpe,
     loggedWeightKg: loggedWeight,
     weightKg,
+    bodyweightKg: bodyweightKg > 0 ? bodyweightKg : null,
+    loadComplete,
+    kind,
     volumeKg,
     credit: credited ? stimulusCredit(rpe) : 0,
     effectiveSets,
@@ -127,6 +139,9 @@ export function workoutTotals(workout, context = {}) {
   let meters = 0;
   let warmupSets = 0;
   let bodyweightSets = 0;
+  let bodyweightMissingSets = 0;
+  let assistedSets = 0;
+  let invalidSets = 0;
   let unweightedSets = 0;
   const bodyweightKg = num(context.bodyweightKg, 0);
 
@@ -140,14 +155,19 @@ export function workoutTotals(workout, context = {}) {
       }
       if (!set.counted) continue;
       sets += 1;
+      if (!set.loadComplete) invalidSets += 1;
+      if (kind === 'bodyweight' || kind === 'assisted') {
+        bodyweightSets += 1;
+        if (!set.loadComplete) bodyweightMissingSets += 1;
+      }
+      if (kind === 'assisted') assistedSets += 1;
       volume += set.volumeKg;
       effectiveSets += set.effectiveSets;
       reps += set.reps;
       seconds += set.seconds;
       meters += set.meters;
-      if (kind === 'bodyweight' || kind === 'assisted') bodyweightSets += 1;
       if (set.loggedWeightKg > 0) heaviest = Math.max(heaviest, set.loggedWeightKg);
-      else if (kind !== 'timed' && kind !== 'distance') unweightedSets += 1;
+      else if (kind === 'weighted') unweightedSets += 1;
       if (set.rpe != null) {
         rpeSum += set.rpe;
         rpeCount += 1;
@@ -177,6 +197,9 @@ export function workoutTotals(workout, context = {}) {
     distanceMeters: Math.round(meters),
     warmupSets,
     bodyweightSets,
+    bodyweightMissingSets,
+    assistedSets,
+    invalidSets,
     unweightedSets,
     rpeMissing,
     rpeLogged: rpeCount,
@@ -190,7 +213,7 @@ export function workoutLoadKg(workout, context = {}) {
     const kind = exerciseKind(exercise, context.templates?.get?.(exercise.exercise_template_id));
     for (const rawSet of exercise.sets ?? []) {
       const set = normalizeSet(rawSet, { kind, bodyweightKg });
-      if (!set.counted) continue;
+      if (!set.counted || !set.loadComplete) continue;
       const rpeFactor = set.rpe != null ? 1 + (set.rpe - 7) * 0.05 : 1;
       const base = set.volumeKg + set.seconds * 0.5 + set.meters * 0.05;
       load += base * Math.max(0.7, rpeFactor);

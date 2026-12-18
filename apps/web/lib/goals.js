@@ -11,43 +11,60 @@ export const DEFAULT_GOALS = {
   updatedAt: null,
 };
 
-function optionalNumber(value, min, max) {
+function optionalNumber(value, min, max, integer = false) {
+  if (value == null || value === '' || typeof value === 'boolean' || typeof value === 'object') return null;
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
-  return clamp(n, min, max);
+  const clamped = clamp(n, min, max);
+  return integer ? Math.round(clamped) : clamped;
 }
 
 function optionalDate(value) {
   const text = String(value ?? '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
-  return text;
+  const date = new Date(`${text}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === text ? text : null;
+}
+
+function sanitizeLiftGoals(value) {
+  if (!Array.isArray(value)) return [];
+  const byExercise = new Map();
+  for (const goal of value) {
+    const exercise = String(goal?.exercise ?? '').trim().slice(0, 80);
+    const targetKg = optionalNumber(goal?.targetKg, 1, 500);
+    if (!exercise || targetKg == null) continue;
+    byExercise.set(exercise.toLowerCase(), {
+      exercise,
+      targetKg,
+      targetDate: optionalDate(goal?.targetDate),
+    });
+  }
+  return [...byExercise.values()].slice(0, 12);
 }
 
 export function sanitizeGoals(input = {}, previous = {}) {
-  const merged = { ...DEFAULT_GOALS, ...previous };
-  const goals = {
+  const merged = {
+    ...DEFAULT_GOALS,
+    heightCm: optionalNumber(previous.heightCm, 100, 250),
+    bodyweightGoalKg: optionalNumber(previous.bodyweightGoalKg, 30, 250),
+    bodyFatGoalPct: optionalNumber(previous.bodyFatGoalPct, 3, 60),
+    targetDate: optionalDate(previous.targetDate),
+    weeklySessionTarget: optionalNumber(previous.weeklySessionTarget, 1, 14, true) ?? DEFAULT_GOALS.weeklySessionTarget,
+    deloadEveryWeeks: optionalNumber(previous.deloadEveryWeeks, 3, 12, true) ?? DEFAULT_GOALS.deloadEveryWeeks,
+    liftGoals: sanitizeLiftGoals(previous.liftGoals),
+  };
+  return {
     heightCm: input.heightCm === null ? null : optionalNumber(input.heightCm, 100, 250) ?? merged.heightCm,
     bodyweightGoalKg:
       input.bodyweightGoalKg === null ? null : optionalNumber(input.bodyweightGoalKg, 30, 250) ?? merged.bodyweightGoalKg,
     bodyFatGoalPct:
       input.bodyFatGoalPct === null ? null : optionalNumber(input.bodyFatGoalPct, 3, 60) ?? merged.bodyFatGoalPct,
     targetDate: input.targetDate === null ? null : optionalDate(input.targetDate) ?? merged.targetDate,
-    weeklySessionTarget: optionalNumber(input.weeklySessionTarget, 1, 14) ?? merged.weeklySessionTarget,
-    deloadEveryWeeks: optionalNumber(input.deloadEveryWeeks, 3, 12) ?? merged.deloadEveryWeeks,
-    liftGoals: merged.liftGoals,
+    weeklySessionTarget: optionalNumber(input.weeklySessionTarget, 1, 14, true) ?? merged.weeklySessionTarget,
+    deloadEveryWeeks: optionalNumber(input.deloadEveryWeeks, 3, 12, true) ?? merged.deloadEveryWeeks,
+    liftGoals: Array.isArray(input.liftGoals) ? sanitizeLiftGoals(input.liftGoals) : merged.liftGoals,
     updatedAt: new Date().toISOString(),
   };
-  if (Array.isArray(input.liftGoals)) {
-    goals.liftGoals = input.liftGoals
-      .map((goal) => ({
-        exercise: String(goal?.exercise ?? '').trim().slice(0, 80),
-        targetKg: optionalNumber(goal?.targetKg, 1, 500),
-        targetDate: optionalDate(goal?.targetDate),
-      }))
-      .filter((goal) => goal.exercise && goal.targetKg != null)
-      .slice(0, 12);
-  }
-  return goals;
 }
 
 function findExercise(exercises, needle) {

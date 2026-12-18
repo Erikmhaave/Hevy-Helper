@@ -1,6 +1,6 @@
 import { dayKey, daysBetween, round1, round2, round3, todayKey, addDays, average, standardDeviation, sum } from './util.js';
-import { workoutLoadKg } from './sets.js';
 import { estimate1rm, estimate1rmBand, estimate1rmRpe } from './strength.js';
+import { exerciseTotalsByKey } from './context.js';
 
 export { estimate1rm, estimate1rmRpe, estimate1rmBand };
 
@@ -33,17 +33,30 @@ function xDaysAgo(day) {
   return -Math.abs(daysBetween(day, todayKey()));
 }
 
-function numericFields(measurement) {
-  return Object.keys(measurement ?? {}).filter(
-    (key) => key !== 'date' && key !== 'id' && typeof measurement[key] === 'number',
-  );
+function numericFields(measurements) {
+  const fields = new Set();
+  const today = todayKey();
+  for (const measurement of measurements ?? []) {
+    const day = dayKey(measurement?.date);
+    if (!day || day > today) continue;
+    for (const [key, value] of Object.entries(measurement ?? {})) {
+      if (key !== 'date' && key !== 'id' && typeof value === 'number' && Number.isFinite(value)) fields.add(key);
+    }
+  }
+  return [...fields];
 }
 
 function fieldSeries(measurements, field) {
-  return measurements
-    .filter((entry) => typeof entry[field] === 'number')
-    .map((entry) => ({ day: dayKey(entry.date), value: entry[field] }))
-    .filter((entry) => entry.day)
+  const today = todayKey();
+  const byDay = new Map();
+  for (const entry of measurements ?? []) {
+    const day = dayKey(entry?.date);
+    const value = entry?.[field];
+    if (!day || day > today || typeof value !== 'number' || !Number.isFinite(value)) continue;
+    byDay.set(day, value);
+  }
+  return [...byDay.entries()]
+    .map(([day, value]) => ({ day, value }))
     .sort((a, b) => a.day.localeCompare(b.day));
 }
 
@@ -79,23 +92,33 @@ export function analyzeMeasurementField(measurements, field) {
 }
 
 export function analyzeMeasurements(measurements) {
-  const latest = measurements[0] ?? null;
+  const today = todayKey();
+  const latest = [...(measurements ?? [])]
+    .filter((entry) => {
+      const day = dayKey(entry?.date);
+      return day && day <= today;
+    })
+    .sort((a, b) => String(dayKey(b.date)).localeCompare(String(dayKey(a.date))))[0] ?? null;
   if (!latest) return { fields: [], latest: null, labels: [] };
-  const fields = numericFields(latest).map((field) => analyzeMeasurementField(measurements, field));
+  const fields = numericFields(measurements)
+    .map((field) => analyzeMeasurementField(measurements, field))
+    .sort((a, b) => (b.samples ?? 0) - (a.samples ?? 0));
   return {
     latest,
-    fields: fields.sort((a, b) => (b.samples ?? 0) - (a.samples ?? 0)),
+    fields,
     labels: fields.map((entry) => entry.field),
   };
 }
 
 export function rollingWeightTrend(measurements, windowDays = ROLLING_WINDOW_DAYS) {
-  const cutoff = addDays(todayKey(), -windowDays);
+  const numericWindow = Number(windowDays);
+  const safeWindow = Number.isFinite(numericWindow) ? Math.max(1, Math.round(numericWindow)) : ROLLING_WINDOW_DAYS;
+  const cutoff = addDays(todayKey(), -(safeWindow - 1));
   const series = fieldSeries(measurements, 'weight_kg').filter((entry) => entry.day >= cutoff);
   if (series.length < 2) return null;
   const reg = linearRegression(series.map((entry) => ({ x: xDaysAgo(entry.day), y: entry.value })));
   return {
-    windowDays,
+    windowDays: safeWindow,
     samples: series.length,
     kgPerWeek: round2(reg.slope * 7),
     r2: round3(reg.r2),
@@ -149,66 +172,76 @@ export function analyzeWeight(measurements) {
 export function analyzeComposition(measurements, { heightCm = null, targetWeightKg = null } = {}) {
   const weight = fieldSeries(measurements, 'weight_kg');
   const fat = fieldSeries(measurements, 'fat_percent');
-  const latestWeight = weight.length ? weight[weight.length - 1].value : null;
-  const latestFat = fat.length ? fat[fat.length - 1].value : null;
-  const firstFat = fat.length ? fat[0].value : null;
-  const leanMassKg = latestWeight != null && latestFat != null ? round1(latestWeight * (1 - latestFat / 100)) : null;
-  const firstLeanMassKg =
-    weight.length && firstFat != null ? round1(weight[0].value * (1 - firstFat / 100)) : null;
-  const heightMeters = heightCm && heightCm > 0 ? heightCm / 100 : null;
+  const fatByDay = new Map(fat.map((entry) => [entry.day, entry.value]));
+  const pairs = weight
+    .filter((entry) => fatByDay.has(entry.day) && entry.value > 0 && fatByDay.get(entry.day) > 0)
+    .map((entry) => ({ day: entry.day, weightKg: entry.value, fatPercent: fatByDay.get(entry.day) }));
+  const latestWeightEntry = weight[weight.length - 1] ?? null;
+  const latestFatEntry = fat[fat.length - 1] ?? null;
+  const latestPair = pairs[pairs.length - 1] ?? null;
+  const firstPair = pairs[0] ?? null;
+  const leanMassKg = latestPair ? round1(latestPair.weightKg * (1 - latestPair.fatPercent / 100)) : null;
+  const firstLeanMassKg = firstPair ? round1(firstPair.weightKg * (1 - firstPair.fatPercent / 100)) : null;
+  const numericHeight = Number(heightCm);
+  const heightMeters = Number.isFinite(numericHeight) && numericHeight > 0 ? numericHeight / 100 : null;
   const ffmi = leanMassKg != null && heightMeters ? round1(leanMassKg / heightMeters ** 2) : null;
   const ffmiNormalized = ffmi != null && heightMeters ? round1(ffmi + 6.1 * (1.8 - heightMeters)) : null;
+  const latestWeight = latestWeightEntry?.value ?? null;
   return {
     latestWeightKg: latestWeight == null ? null : round1(latestWeight),
-    latestFatPercent: latestFat == null ? null : round1(latestFat),
-    fatPercentChange: latestFat != null && firstFat != null ? round1(latestFat - firstFat) : null,
+    latestFatPercent: latestFatEntry ? round1(latestFatEntry.value) : null,
+    latestWeightDate: latestWeightEntry?.day ?? null,
+    latestFatDate: latestFatEntry?.day ?? null,
+    leanMassDate: latestPair?.day ?? null,
+    pairedSamples: pairs.length,
+    fatPercentChange: latestPair && firstPair ? round1(latestPair.fatPercent - firstPair.fatPercent) : null,
     leanMassKg,
     leanMassChangeKg: leanMassKg != null && firstLeanMassKg != null ? round1(leanMassKg - firstLeanMassKg) : null,
     ffmi,
     ffmiNormalized,
-    heightCm: heightCm ?? null,
+    heightCm: heightMeters ? numericHeight : null,
     targetWeightKg,
     toTargetKg: targetWeightKg != null && latestWeight != null ? round1(targetWeightKg - latestWeight) : null,
-    note:
-      leanMassKg == null
-        ? 'Log body-fat percentage in Hevy alongside weight to unlock lean-mass and FFMI tracking.'
-        : 'Lean mass assumes body-fat percentage is logged on the same date as weight; nearest entries are used.',
+    note: latestPair
+      ? 'Lean mass and FFMI use only exact same-day weight and body-fat entries.'
+      : 'Log weight and body-fat percentage on the same date to unlock lean-mass and FFMI tracking.',
   };
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
-export function analyzeLoad(ctx) {
+export function analyzeLoad(ctx, { endDay = todayKey() } = {}) {
   const dailyMap = new Map();
   const cardioByDay = new Map();
+  const sessionsByDay = new Map();
   for (const workout of ctx.workouts) {
     const day = dayKey(workout.start_time);
-    if (!day) continue;
-    dailyMap.set(day, (dailyMap.get(day) ?? 0) + workoutLoadKg(workout, {
-      templates: ctx.taxonomy,
-      bodyweightKg: ctx.bodyweightKg(workout.start_time),
-    }));
+    if (!day || day > endDay) continue;
+    dailyMap.set(day, (dailyMap.get(day) ?? 0) + ctx.load(workout));
+    sessionsByDay.set(day, (sessionsByDay.get(day) ?? 0) + 1);
     const totals = ctx.totals(workout);
     if (totals.cardioMinutes) cardioByDay.set(day, (cardioByDay.get(day) ?? 0) + totals.cardioMinutes);
   }
-  const today = todayKey();
   const loadOn = (day) => dailyMap.get(day) ?? 0;
   const days = [];
-  for (let index = 27; index >= 0; index -= 1) days.push(loadOn(addDays(today, -index)));
+  for (let index = 34; index >= 0; index -= 1) days.push(loadOn(addDays(endDay, -index)));
 
   const acute = sum(days.slice(-7));
-  const chronic = sum(days) / 4;
+  const chronic = sum(days.slice(-28)) / 4;
   const acwr = chronic > 0 ? round2(acute / chronic) : null;
   const acwrZone = acwr == null ? 'no-data' : acwr < 0.8 ? 'undertraining' : acwr <= 1.3 ? 'optimal' : 'spike-risk';
-  const meanDaily = average(days);
-  const sd = standardDeviation(days);
+  const currentWeek = days.slice(-7);
+  const meanDaily = average(currentWeek);
+  const sd = standardDeviation(currentWeek);
   const monotony = sd > 0 ? round2(meanDaily / sd) : null;
-  const weeklyLoad = sum(days.slice(-7));
-  const strain = monotony != null ? Math.round(weeklyLoad * monotony) : null;
+  const monotonyMax = acute > 0 && sd === 0;
+  const strain = monotony != null ? Math.round(acute * monotony) : null;
+  const previousFourWeeks = Array.from({ length: 4 }, (_, index) => sum(days.slice(index * 7, index * 7 + 7)));
+  const baseline = average(previousFourWeeks);
 
   const weeks = [];
-  const monday = new Date(`${today}T12:00:00Z`);
-  const dow = monday.getUTCDay() || 7;
-  const weekStart = addDays(today, -(dow - 1));
+  const date = new Date(`${endDay}T12:00:00Z`);
+  const dow = date.getUTCDay() || 7;
+  const weekStart = addDays(endDay, -(dow - 1));
   for (let index = 11; index >= 0; index -= 1) {
     const start = addDays(weekStart, -index * 7);
     let volume = 0;
@@ -216,71 +249,64 @@ export function analyzeLoad(ctx) {
     let cardioMinutes = 0;
     for (let offset = 0; offset < 7; offset += 1) {
       const day = addDays(start, offset);
-      const value = loadOn(day);
-      if (value > 0) sessions += 1;
-      volume += value;
+      if (day > endDay) continue;
+      volume += loadOn(day);
+      sessions += sessionsByDay.get(day) ?? 0;
       cardioMinutes += cardioByDay.get(day) ?? 0;
     }
     weeks.push({ weekStart: start, volumeKg: Math.round(volume), sessions, cardioMinutes });
   }
 
-  const last7 = weeks[weeks.length - 1];
-  const prior4 = weeks.slice(-5, -1);
-  const baseline = prior4.length ? average(prior4.map((week) => week.volumeKg)) : 0;
-
   return {
-    dailyLoad: days.map((value) => Math.round(value)),
+    dailyLoad: days.slice(-28).map((value) => Math.round(value)),
     acuteLoadKg: Math.round(acute),
     chronicWeeklyKg: Math.round(chronic),
     acwr,
     acwrZone,
     monotony,
+    monotonySd: round2(sd),
+    monotonyMax,
+    monotonyWindowDays: 7,
     strain,
     weeklySeries: weeks,
-    lastWeekKg: last7?.volumeKg ?? 0,
+    lastWeekKg: Math.round(acute),
     fourWeekBaselineKg: Math.round(baseline),
-    weekOverBaselinePct: baseline > 0 ? round1(((last7.volumeKg - baseline) / baseline) * 100) : null,
+    weekOverBaselinePct: baseline > 0 ? round1(((acute - baseline) / baseline) * 100) : null,
   };
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
 export function analyzeExercises(ctx, { limit = 24 } = {}) {
-  const list = [];
-  for (const workout of ctx.workouts) {
-    for (const exercise of workout.exercises ?? []) {
-      const key = exercise.exercise_template_id ? `id:${exercise.exercise_template_id}` : `title:${exercise.title}`;
-      if (!exercise.title || !key) continue;
-      list.push({ key, workout, exercise });
-    }
-  }
   const grouped = new Map();
-  for (const item of list) {
-    const stats = ctx.exerciseTotals(item.workout, item.exercise);
-    const day = dayKey(item.workout.start_time);
+  for (const workout of ctx.workouts) {
+    const day = dayKey(workout.start_time);
     if (!day) continue;
-    const entry = grouped.get(item.key) ?? {
-      title: stats.title,
-      templateId: stats.templateId,
-      key: item.key,
-      sessions: new Set(),
-      points: [],
-      weightPoints: [],
-      bestSet: null,
-      bestE1rm: 0,
-      bestWeightKg: 0,
-    };
-    entry.sessions.add(item.workout.id);
-    const topSet = stats.topSet;
-    if (topSet && topSet.e1rmKg > 0) {
-      entry.points.push({ date: day, x: xDaysAgo(day), y: topSet.e1rmKg });
-      if (!entry.bestSet || topSet.e1rmKg > entry.bestE1rm) entry.bestSet = topSet;
+    for (const [key, stats] of exerciseTotalsByKey(ctx, workout)) {
+      if (!stats.title) continue;
+      const entry = grouped.get(key) ?? {
+        title: stats.title,
+        templateId: stats.templateId,
+        key,
+        sessions: new Set(),
+        points: [],
+        weightPoints: [],
+        bestSet: null,
+        bestE1rm: 0,
+        bestWeightKg: 0,
+      };
+      entry.sessions.add(workout.id);
+      const topSet = stats.topSet;
+      if (topSet && topSet.e1rmKg > 0) {
+        entry.points.push({ date: day, x: xDaysAgo(day), y: topSet.e1rmKg });
+        if (!entry.bestSet || topSet.e1rmKg > entry.bestE1rm) entry.bestSet = topSet;
+      }
+      if (stats.heaviestKg > 0) {
+        entry.weightPoints.push({ date: day, x: xDaysAgo(day), y: stats.heaviestKg });
+        entry.bestWeightKg = Math.max(entry.bestWeightKg, stats.heaviestKg);
+      }
+      entry.bestE1rm = Math.max(entry.bestE1rm, stats.e1rmKg);
+      grouped.set(key, entry);
     }
-    if (stats.heaviestKg > 0) {
-      entry.weightPoints.push({ date: day, x: xDaysAgo(day), y: stats.heaviestKg });
-      entry.bestWeightKg = Math.max(entry.bestWeightKg, stats.heaviestKg);
-    }
-    entry.bestE1rm = Math.max(entry.bestE1rm, stats.e1rmKg);
-    grouped.set(item.key, entry);
   }
 
   const out = [];
@@ -351,12 +377,13 @@ export function detraining(ctx, { minGapDays = 14 } = {}) {
 export function deloadAdvice(ctx, load, { stalls = 0 } = {}) {
   const reasons = [];
   if (load.acwr != null && load.acwr > 1.3) reasons.push({ kind: 'acwr', detail: `Acute:chronic workload ${load.acwr} is above the 1.3 spike threshold.` });
-  if (load.monotony != null && load.monotony > 2) reasons.push({ kind: 'monotony', detail: `Weekly monotony ${load.monotony} is high — training stress is concentrated.` });
+  if (load.monotonyMax) reasons.push({ kind: 'monotony', detail: 'Daily load is perfectly uniform this week — monotony is at its maximum.' });
+  else if (load.monotony != null && load.monotony > 2) reasons.push({ kind: 'monotony', detail: `Weekly monotony ${load.monotony} is high — training stress is concentrated.` });
   if (load.weekOverBaselinePct != null && load.weekOverBaselinePct > 25) {
     reasons.push({ kind: 'ramp', detail: `Last week was ${load.weekOverBaselinePct}% above the four-week baseline.` });
   }
   if (stalls >= 3) reasons.push({ kind: 'stalls', detail: `${stalls} exercises have stalled estimated 1RM.` });
-  const needed = reasons.length >= 2 || (load.acwr != null && load.acwr > 1.5);
+  const needed = reasons.length >= 2;
   return {
     needed,
     reasons,
@@ -367,17 +394,21 @@ export function deloadAdvice(ctx, load, { stalls = 0 } = {}) {
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
-export function computeProgress(ctx) {
+export function computeProgress(ctx, { heightCm = null, targetWeightKg = null } = {}) {
   const weight = analyzeWeight(ctx.measurements);
   const measurements = analyzeMeasurements(ctx.measurements);
   const load = analyzeLoad(ctx);
   const exercises = analyzeExercises(ctx);
-  const stalls = exercises.filter((entry) => entry.slopeKgPerWeek != null && entry.slopeKgPerWeek <= 0 && entry.sessions >= 4).length;
+  const stalls = exercises.filter((entry) => {
+    const values = entry.series.map((point) => point.e1rmKg);
+    const flat = values.length >= 4 && values.every((value) => value === values[0]);
+    return entry.slopeKgPerWeek != null && entry.slopeKgPerWeek <= 0.05 && entry.sessions >= 4 && (flat || entry.r2 > 0.3);
+  }).length;
   return {
     generatedAt: new Date().toISOString(),
     weight,
     measurements,
-    composition: analyzeComposition(ctx.measurements),
+    composition: analyzeComposition(ctx.measurements, { heightCm, targetWeightKg }),
     exercises,
     load,
     detraining: detraining(ctx),

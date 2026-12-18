@@ -64,7 +64,18 @@ export function createDerived(cached, { userKey = 'anon' } = {}) {
   const ctx = createTrainingContext(cached);
   const overview = memoize(() => computeOverview(ctx));
   const exercises = memoize(() => exerciseList(ctx));
-  const progress = memoize(() => computeProgress(ctx));
+  /** @type {string | null} */
+  let progressKey = null;
+  /** @type {ReturnType<typeof computeProgress> | null} */
+  let progressValue = null;
+  const progress = (options = {}) => {
+    const key = JSON.stringify([options.heightCm ?? null, options.targetWeightKg ?? null]);
+    if (key !== progressKey) {
+      progressValue = computeProgress(ctx, options);
+      progressKey = key;
+    }
+    return progressValue;
+  };
   const balance = memoize(() => muscleBalance(ctx));
   const split = memoize(() => detectSplit(ctx));
   const gaps = memoize(() => trainingGaps(ctx));

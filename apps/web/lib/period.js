@@ -1,6 +1,6 @@
 import { dayKey, round1, sum, todayKey, addDays, daysBetween } from './util.js';
-import { classifyRelativeStrength, STRENGTH_REFERENCE, estimate1rmRpe } from './strength.js';
-import { exerciseKeyOf } from './context.js';
+import { classifyRelativeStrength, STRENGTH_REFERENCE } from './strength.js';
+import { exerciseTotalsByKey } from './context.js';
 import { LOWER_MUSCLES, UPPER_MUSCLES, musclesForExercise } from './taxonomy.js';
 
 export function inWindow(workout, { startDay, endDay }) {
@@ -10,7 +10,8 @@ export function inWindow(workout, { startDay, endDay }) {
 }
 
 export function windowBounds(days, endDay = todayKey()) {
-  const safeDays = Math.max(1, Math.round(days));
+  const numeric = Number(days);
+  const safeDays = Number.isFinite(numeric) ? Math.min(3650, Math.max(1, Math.round(numeric))) : 28;
   return { days: safeDays, startDay: addDays(endDay, -(safeDays - 1)), endDay };
 }
 
@@ -47,9 +48,7 @@ export function windowStats(ctx, { days = 28, endDay = todayKey() } = {}) {
       rpeSum += totals.avgRpe * (totals.rpeLogged ?? 1);
       rpeCount += totals.rpeLogged ?? 1;
     }
-    for (const exercise of workout.exercises ?? []) {
-      const stats = ctx.exerciseTotals(workout, exercise);
-      const key = exerciseKeyOf(exercise);
+    for (const [key, stats] of exerciseTotalsByKey(ctx, workout)) {
       const entry = exercises.get(key) ?? {
         key,
         title: stats.title,
@@ -79,6 +78,7 @@ export function windowStats(ctx, { days = 28, endDay = todayKey() } = {}) {
         const current = muscles.get(muscle) ?? { muscle, sets: 0, effectiveSets: 0, sessions: 0 };
         current.sets += stats.sets * factor;
         current.effectiveSets += stats.effectiveSets * factor;
+        current.sessions += 1;
         muscles.set(muscle, current);
       };
       addMuscle(primary, 1);
@@ -93,7 +93,7 @@ export function windowStats(ctx, { days = 28, endDay = todayKey() } = {}) {
 
   const bodyweightEntry = ctx.measurements.find((entry) => {
     const entryDay = dayKey(entry.date);
-    return entryDay != null && entryDay >= bounds.startDay && entryDay <= bounds.endDay;
+    return entryDay != null && entryDay >= bounds.startDay && entryDay <= bounds.endDay && Number(entry.weight_kg) > 0;
   });
 
   return {
@@ -165,10 +165,21 @@ export function comparePeriods(ctx, days = 28, endDay = todayKey()) {
   }
   liftShift.sort((a, b) => b.changeKg - a.changeKg);
 
-  const weightTrend = bodyweightSlope(ctx, current, previous);
+  const currentWeightTrend = bodyweightSlope(ctx, current);
+  const previousWeightTrend = bodyweightSlope(ctx, previous);
+  const weightTrend = currentWeightTrend
+    ? {
+        ...currentWeightTrend,
+        currentEpisode: current.bodyweightKg,
+        previousKgPerWeek: previousWeightTrend?.kgPerWeek ?? null,
+        previousSamples: previousWeightTrend?.samples ?? 0,
+        kgPerWeekChange:
+          previousWeightTrend ? round1(currentWeightTrend.kgPerWeek - previousWeightTrend.kgPerWeek) : null,
+      }
+    : null;
 
   return {
-    windowDays: days,
+    windowDays: current.days,
     current: summarizeForCompare(current),
     previous: summarizeForCompare(previous),
     deltas: {
@@ -203,16 +214,16 @@ function summarizeForCompare(stats) {
   };
 }
 
-function bodyweightSlope(ctx, current, previous) {
-  const entries = ctx.measurements
-    .filter((entry) => {
-      const entryDay = dayKey(entry.date);
-      return entryDay != null && entryDay >= previous.startDay;
-    })
-    .filter((entry) => Number(entry.weight_kg) > 0)
-    .map((entry) => ({ day: dayKey(entry.date) ?? '', kg: Number(entry.weight_kg) }))
-    .sort((a, b) => a.day.localeCompare(b.day));
-  if (entries.length < 3) return null;
+function bodyweightSlope(ctx, window) {
+  const byDay = new Map();
+  for (const entry of ctx.measurements) {
+    const day = dayKey(entry.date);
+    const kg = Number(entry.weight_kg);
+    if (!day || day < window.startDay || day > window.endDay || !(kg > 0) || !Number.isFinite(kg)) continue;
+    byDay.set(day, kg);
+  }
+  const entries = [...byDay.entries()].map(([day, kg]) => ({ day, kg })).sort((a, b) => a.day.localeCompare(b.day));
+  if (entries.length < 2) return null;
   const first = entries[0];
   const last = entries[entries.length - 1];
   const span = Math.max(1, daysBetween(first.day, last.day));
@@ -223,7 +234,8 @@ function bodyweightSlope(ctx, current, previous) {
     lastKg: round1(last.kg),
     changeKg: round1(last.kg - first.kg),
     kgPerWeek: round1(slope),
-    currentEpisode: current.bodyweightKg,
+    startDay: window.startDay,
+    endDay: window.endDay,
   };
 }
 
@@ -259,7 +271,7 @@ export function relativeStrengthReport(ctx, { days = 84, endDay = todayKey() } =
   const hams = stats.muscles.find((m) => m.muscle === 'hamstrings')?.effectiveSets ?? 0;
 
   return {
-    windowDays: days,
+    windowDays: stats.days,
     bodyweightKg: bodyweight == null ? null : round1(bodyweight),
     lifts,
     ratios: {
@@ -330,9 +342,8 @@ export function muscleSeriesFor(ctx, muscle, weeks = 12, endDay = todayKey()) {
 export function e1rmSeriesForExercise(ctx, key, limit = 30) {
   const points = [];
   for (const workout of [...ctx.workouts].reverse()) {
-    for (const exercise of workout.exercises ?? []) {
-      if (exerciseKeyOf(exercise) !== key) continue;
-      const stats = ctx.exerciseTotals(workout, exercise);
+    for (const [exerciseKey, stats] of exerciseTotalsByKey(ctx, workout)) {
+      if (exerciseKey !== key) continue;
       const best = stats.topSet;
       if (best && best.e1rmKg > 0) points.push({ date: dayKey(workout.start_time), e1rmKg: best.e1rmKg, weightKg: best.weightKg, reps: best.reps, rpe: best.rpe });
       else if (stats.topReps > 0) points.push({ date: dayKey(workout.start_time), reps: stats.topReps });
@@ -346,12 +357,9 @@ export function bestE1rmOf(ctx, exerciseTitle) {
   let best = 0;
   const needle = String(exerciseTitle ?? '').toLowerCase();
   for (const workout of ctx.workouts) {
-    for (const exercise of workout.exercises ?? []) {
-      if (!String(exercise.title ?? '').toLowerCase().includes(needle)) continue;
-      for (const set of exercise.sets ?? []) {
-        const estimate = estimate1rmRpe(set.weight_kg, set.reps, set.rpe);
-        if (estimate != null && estimate > best) best = estimate;
-      }
+    for (const stats of exerciseTotalsByKey(ctx, workout).values()) {
+      if (!String(stats.title ?? '').toLowerCase().includes(needle)) continue;
+      if (stats.e1rmKg > best) best = stats.e1rmKg;
     }
   }
   return best > 0 ? round1(best) : null;

@@ -87,6 +87,8 @@ export interface CachedData {
   routines?: Routine[] | null;
   profile?: Profile | null;
   syncedAt?: string | null;
+  lastCompleteSyncAt?: string | null;
+  measurementsSyncedAt?: string | null;
   templatesSyncedAt?: string | null;
   routinesSyncedAt?: string | null;
   scopeWarnings?: string[] | null;
@@ -137,6 +139,7 @@ export interface ExerciseTotals {
   rpeLogged: number;
   rpeMissing: number;
   bodyweightSets: number;
+  bodyweightMissingSets: number;
   cardioMinutes: number;
   distanceMeters: number;
   muscles: { primary: string; secondary: string[] };
@@ -156,12 +159,13 @@ export interface WorkoutTotals {
   rpeLogged: number;
   rpeMissing: number;
   bodyweightSets: number;
+  bodyweightMissingSets: number;
+  assistedSets: number;
+  invalidSets: number;
   cardioMinutes: number;
   distanceMeters: number;
   warmupSets: number;
-  bodyweightSets: number;
   unweightedSets: number;
-  muscles: { primary: string; secondary: string[] };
   [field: string]: unknown;
 }
 
@@ -172,7 +176,16 @@ export interface Taxonomy {
   resolve: (exercise?: Exercise | null) => MuscleInfo;
   hasTemplateData: boolean;
   get: (templateId?: string | null) => MuscleInfo | null;
-  coverage: { fromHevy: number; inferred: number; known: number };
+  coverage: {
+    fromHevy: number;
+    inferred: number;
+    known: number;
+    exercises: number;
+    exercisesFromHevy: number;
+    exercisesInferred: number;
+    unclassified: number;
+    exerciseCoveragePct: number | null;
+  };
 }
 
 /** The read-only training context built once per request by `createTrainingContext`. */
@@ -182,10 +195,17 @@ export interface TrainingContext {
   taxonomy: Taxonomy;
   profile: Profile | null;
   syncedAt: string | null;
+  lastCompleteSyncAt: string | null;
   templatesSyncedAt: string | null;
   routines: Routine[];
   routinesSyncedAt: string | null;
   scopeWarnings: string[];
+  exclusions: {
+    invalidWorkouts: number;
+    futureWorkouts: number;
+    invalidMeasurements: number;
+    futureMeasurements: number;
+  };
   bodyweightFor: (iso: string | null | undefined) => { weightKg: number; distance: number; day: string } | null;
   bodyweightKg: (iso: string | null | undefined) => number | null;
   totals: (workout: Workout) => WorkoutTotals;

@@ -1,11 +1,22 @@
 import { dayKey, round1, percentage, todayKey, daysBetween, slug } from './util.js';
+import { exerciseTotalsByKey } from './context.js';
 
 const MATCH_THRESHOLD = 0.6;
 const MAX_SESSIONS = 40;
 
+export function exerciseIdentity(exercise) {
+  const templateId = exercise?.exercise_template_id ?? exercise?.templateId;
+  return templateId ? `id:${templateId}` : `title:${slug(exercise?.title ?? '')}`;
+}
+
+function routineKey(routine) {
+  return routine.id ?? `title:${slug(routine.title)}`;
+}
+
 export function normalizeRoutine(routine) {
   if (!routine) return null;
   const exercises = (routine.exercises ?? []).map((exercise) => ({
+    key: exerciseIdentity(exercise),
     title: String(exercise.title ?? '').trim(),
     templateId: exercise.exercise_template_id ?? null,
     notes: exercise.notes ?? '',
@@ -27,7 +38,8 @@ export function normalizeRoutine(routine) {
     exercises,
     exerciseCount: exercises.length,
     plannedSets: exercises.reduce((total, exercise) => total + exercise.sets.filter((set) => set.type !== 'warmup').length, 0),
-    titleSlugs: new Set(exercises.map((exercise) => slug(exercise.title))),
+    titleSlugs: new Set(exercises.map((exercise) => slug(exercise.title)).filter(Boolean)),
+    keys: new Set(exercises.map((exercise) => exercise.key).filter((key) => key !== 'title:')),
   };
 }
 
@@ -43,13 +55,18 @@ export function jaccard(a, b) {
 }
 
 export function matchWorkoutRoutine(workout, routines) {
-  const performed = new Set(
-    (workout.exercises ?? []).map((exercise) => slug(exercise.title)).filter((value) => value),
-  );
+  const performedKeys = new Set((workout.exercises ?? []).map(exerciseIdentity).filter((key) => key !== 'title:'));
+  const performedTitles = new Set((workout.exercises ?? []).map((exercise) => slug(exercise.title)).filter(Boolean));
   /** @type {{ routine: any, score: number } | null} */
   let best = null;
+  const workoutExercises = workout.exercises ?? [];
+  const idsComplete = performedKeys.size > 0 && workoutExercises.every((exercise) => !!exercise.exercise_template_id);
   for (const routine of routines) {
-    const score = jaccard(performed, routine.titleSlugs);
+    const routineIdsComplete = routine.keys.size > 0 && routine.exercises.every((exercise) => !!exercise.templateId);
+    const idScore = jaccard(performedKeys, routine.keys);
+    const score = idsComplete && routineIdsComplete
+      ? idScore
+      : Math.max(idScore, jaccard(performedTitles, routine.titleSlugs));
     if (score < MATCH_THRESHOLD) continue;
     if (!best || score > best.score) best = { routine, score };
   }
@@ -78,33 +95,28 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
   for (const workout of ctx.workouts.slice(0, limit)) {
     const match = matchWorkoutRoutine(workout, routines);
     if (!match) continue;
-    const performedBySlug = new Map();
-    for (const exercise of workout.exercises ?? []) {
-      const key = slug(exercise.title);
-      if (!key) continue;
-      const stats = ctx.exerciseTotals(workout, exercise);
-      performedBySlug.set(key, stats);
-    }
+    const performedByKey = exerciseTotalsByKey(ctx, workout, exerciseIdentity);
+    const performedBySlug = exerciseTotalsByKey(ctx, workout, (exercise) => slug(exercise.title));
     const planned = match.routine.exercises;
     const done = [];
     const missing = [];
     let plannedWorkingSets = 0;
     let completedWorkingSets = 0;
     for (const exercise of planned) {
-      const key = slug(exercise.title);
+      const title = exercise.title || exercise.templateId || 'Unknown exercise';
       const plannedSets = exercise.sets.filter((set) => set.type !== 'warmup');
       plannedWorkingSets += plannedSets.length;
-      const actual = performedBySlug.get(key);
+      const actual = performedByKey.get(exercise.key) ?? performedBySlug.get(slug(exercise.title));
       if (!actual || actual.sets === 0) {
-        missing.push(exercise.title);
-        const count = skippedCounts.get(exercise.title) ?? 0;
-        skippedCounts.set(exercise.title, count + 1);
+        missing.push(title);
+        const count = skippedCounts.get(title) ?? 0;
+        skippedCounts.set(title, count + 1);
         continue;
       }
       completedWorkingSets += Math.min(actual.sets, plannedSets.length);
       const plannedTop = plannedSets.reduce((top, set) => Math.max(top, set.weightKg ?? 0), 0);
       done.push({
-        title: exercise.title,
+        title,
         plannedSets: plannedSets.length,
         actualSets: actual.sets,
         plannedTopKg: round1(plannedTop),
@@ -113,8 +125,8 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
         e1rmKg: actual.e1rmKg,
       });
     }
-    const extra = [...performedBySlug.entries()]
-      .filter(([key]) => !match.routine.titleSlugs.has(key))
+    const extra = [...performedByKey.entries()]
+      .filter(([key, stats]) => !match.routine.keys.has(key) && !match.routine.titleSlugs.has(slug(stats.title)))
       .map(([, stats]) => stats.title);
     const exerciseAdherence = planned.length ? percentage(done.length, planned.length) : 0;
     const setAdherence = plannedWorkingSets ? percentage(completedWorkingSets, plannedWorkingSets) : 0;
@@ -122,7 +134,7 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
       workoutId: workout.id,
       date: dayKey(workout.start_time),
       title: workout.title ?? null,
-      routineId: match.routine.id,
+      routineId: routineKey(match.routine),
       routineTitle: match.routine.title,
       matchScore: round1(match.score),
       plannedExercises: planned.length,
@@ -135,8 +147,8 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
       done,
     };
     sessions.push(session);
-    const bucket = perRoutine.get(match.routine.id) ?? {
-      id: match.routine.id,
+    const bucket = perRoutine.get(routineKey(match.routine)) ?? {
+      id: routineKey(match.routine),
       title: match.routine.title,
       exerciseCount: match.routine.exerciseCount,
       plannedSets: match.routine.plannedSets,
@@ -147,7 +159,7 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
     bucket.sessionsMatched += 1;
     bucket.adherenceTotal += session.adherence;
     if (session.date && (!bucket.lastUsed || session.date > bucket.lastUsed)) bucket.lastUsed = session.date;
-    perRoutine.set(match.routine.id, bucket);
+    perRoutine.set(routineKey(match.routine), bucket);
   }
 
   const routineSummaries = [...perRoutine.values()].map((entry) => ({
@@ -168,8 +180,8 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
     available: true,
     routines: routineSummaries.sort((a, b) => b.sessionsMatched - a.sessionsMatched),
     unmatchedRoutines: routines
-      .filter((routine) => !perRoutine.has(routine.id))
-      .map((routine) => ({ id: routine.id, title: routine.title, exerciseCount: routine.exerciseCount })),
+      .filter((routine) => !perRoutine.has(routineKey(routine)))
+      .map((routine) => ({ id: routineKey(routine), title: routine.title, exerciseCount: routine.exerciseCount })),
     sessions: sessions.slice(0, 12),
     summary: {
       averageAdherencePct: avgAdherence,
@@ -183,13 +195,16 @@ export function routineAdherence(ctx, { limit = MAX_SESSIONS } = {}) {
 
 /** @param {import('../types.js').TrainingContext} ctx */
 export function planExerciseFor(ctx, routineTitle, exerciseTitle) {
+  const routineNeedle = slug(routineTitle);
+  const exerciseNeedle = slug(exerciseTitle);
+  if (!routineNeedle || !exerciseNeedle) return null;
   const routines = routinesFromCache(ctx.routines);
   const routine =
-    routines.find((entry) => slug(entry.title) === slug(routineTitle)) ??
-    routines.find((entry) => slug(entry.title).includes(slug(routineTitle)));
+    routines.find((entry) => slug(entry.title) === routineNeedle) ??
+    routines.find((entry) => slug(entry.title).includes(routineNeedle));
   if (!routine) return null;
   const exercise =
-    routine.exercises.find((entry) => slug(entry.title) === slug(exerciseTitle)) ??
-    routine.exercises.find((entry) => slug(entry.title).includes(slug(exerciseTitle)));
+    routine.exercises.find((entry) => slug(entry.title) === exerciseNeedle) ??
+    routine.exercises.find((entry) => slug(entry.title).includes(exerciseNeedle));
   return exercise ? { routine: routine.title, ...exercise } : null;
 }

@@ -1,5 +1,6 @@
 import { dayKey, round1, todayKey, addDays, daysBetween, weekKey, weekdayIndex, average } from './util.js';
 import { workoutTotals } from './sets.js';
+import { exerciseTotalsByKey } from './context.js';
 
 const FREQ_WINDOW_DAYS = 183;
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -31,14 +32,14 @@ export function weekStreak(weekKeys, today = todayKey()) {
   return streak;
 }
 
-export function longestRun(days) {
+export function longestRun(days, gapDays = 1) {
   const sorted = [...new Set(days)].sort();
   let best = 0;
   let run = 0;
   let previous = null;
   for (const day of sorted) {
     if (previous == null) run = 1;
-    else run = daysBetween(previous, day) === 1 ? run + 1 : 1;
+    else run = daysBetween(previous, day) === gapDays ? run + 1 : 1;
     best = Math.max(best, run);
     previous = day;
   }
@@ -109,9 +110,7 @@ export function computeOverview(ctx) {
       if (Number.isFinite(weekday)) weekdays[weekday] += 1;
     }
 
-    for (const exercise of workout.exercises ?? []) {
-      const stats = ctx.exerciseTotals(workout, exercise);
-      const key = exercise.exercise_template_id ? `id:${exercise.exercise_template_id}` : `title:${exercise.title}`;
+    for (const [key, stats] of exerciseTotalsByKey(ctx, workout)) {
       const entry = exerciseMap.get(key) ?? {
         title: stats.title,
         templateId: stats.templateId,
@@ -139,19 +138,20 @@ export function computeOverview(ctx) {
   }
 
   const today = todayKey();
-  const nowT = Date.now();
-  const recentWorkouts = chronological.filter(
-    (workout) => nowT - new Date(workout.start_time ?? NaN).getTime() <= FREQ_WINDOW_DAYS * 86_400_000,
-  );
-  const freqSpanDays = recentWorkouts.length
-    ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, (nowT - new Date(recentWorkouts[0].start_time ?? NaN).getTime()) / 86_400_000))
+  const frequencyCutoff = addDays(today, -(FREQ_WINDOW_DAYS - 1));
+  const recentWorkouts = chronological.filter((workout) => {
+    const day = dayKey(workout.start_time);
+    return day && day >= frequencyCutoff && day <= today;
+  });
+  const freqSpanDays = days.length
+    ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, daysBetween(days[0], today) + 1))
     : FREQ_WINDOW_DAYS;
 
   const weekEntries = [...weeks.values()].sort((a, b) => a.weekStart.localeCompare(b.weekStart));
   const allWeekKeys = weekEntries.map((entry) => entry.weekStart);
   let totalWeeks = 1;
-  if (allWeekKeys.length > 1) {
-    totalWeeks = Math.max(1, Math.round(daysBetween(allWeekKeys[0], allWeekKeys[allWeekKeys.length - 1]) / 7) + 1);
+  if (allWeekKeys.length) {
+    totalWeeks = Math.max(1, Math.round(daysBetween(allWeekKeys[0], weekKey(today)) / 7) + 1);
   }
   const consistencyPct = Math.min(100, Math.round((allWeekKeys.length / totalWeeks) * 100));
   const last12Weeks = [];
@@ -196,11 +196,12 @@ export function computeOverview(ctx) {
     avgDurationMin: durationCount ? Math.round(totalMinutes / durationCount) : null,
     avgRpe: rpeCount ? round1(rpeSum / rpeCount) : null,
     workoutsPerWeek: round1(recentWorkouts.length / (freqSpanDays / 7)),
+    frequencyWindowDays: freqSpanDays,
     consistencyPct,
     currentStreakDays: streakDays([...daySet], today),
     longestStreakDays: longestRun([...daySet]),
     currentWeekStreak: weekStreak(allWeekKeys, today),
-    longestWeekStreak: longestRun(allWeekKeys),
+    longestWeekStreak: longestRun(allWeekKeys, 7),
     workoutsThisMonth: thisMonth.workouts,
     volumeThisMonthKg: Math.round(thisMonth.volumeKg),
     firstWorkout: chronological[0]?.start_time ?? null,

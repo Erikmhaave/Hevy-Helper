@@ -69,7 +69,8 @@ test('progression state machine: add weight, add rep, deload', () => {
   assert.ok(deload.targetWeightKg < 100);
 
   const bodyweight = exerciseProgression({ sessions: [{ sets: 3, topSet: null, topReps: 12 }] });
-  assert.equal(bodyweight.status, 'add_reps');
+  assert.equal(bodyweight.status, 'add_weight');
+  assert.equal(bodyweight.targetWeightKg, 2.5);
 });
 
 test('exercise detail includes warm-up ramp and projection', () => {

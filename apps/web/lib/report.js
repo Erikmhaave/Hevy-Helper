@@ -1,4 +1,5 @@
-import { csvEscape, dayKey, escapeHtml, round1, todayKey } from './util.js';
+import { csvEscape, dayKey, escapeHtml, round1, sortByDateDesc, todayKey } from './util.js';
+import { exerciseKind, normalizeSet } from './sets.js';
 
 const CSV_HEADER = [
   'date',
@@ -15,18 +16,31 @@ const CSV_HEADER = [
   'volume_kg',
   'duration_seconds',
   'distance_meters',
+  'exercise_kind',
+  'effective_weight_kg',
+  'bodyweight_kg',
+  'load_complete',
+  'effective_sets',
+  'is_working_set',
 ];
+
+function finiteOrBlank(value) {
+  if (value == null || value === '') return '';
+  const number = Number(value);
+  return Number.isFinite(number) ? number : '';
+}
 
 /** @param {import('../types.js').TrainingContext} ctx */
 export function exportCsv(ctx) {
   const rows = [CSV_HEADER.join(',')];
   for (const workout of ctx.workouts) {
     const day = dayKey(workout.start_time) ?? '';
+    const bodyweightKg = ctx.bodyweightKg(workout.start_time);
     for (const exercise of workout.exercises ?? []) {
       const stats = ctx.exerciseTotals(workout, exercise);
+      const kind = exerciseKind(exercise, ctx.taxonomy.get(exercise.exercise_template_id));
       (exercise.sets ?? []).forEach((set, index) => {
-        const weight = Number(set.weight_kg) || 0;
-        const reps = Number(set.reps) || 0;
+        const normalized = normalizeSet(set, { kind, bodyweightKg });
         rows.push(
           [
             day,
@@ -37,12 +51,18 @@ export function exportCsv(ctx) {
             stats.muscles.primary ?? '',
             index,
             set.type ?? 'normal',
-            weight || '',
-            reps || '',
-            set.rpe ?? '',
-            weight && reps ? round1(weight * reps) : '',
-            set.duration_seconds ?? '',
-            set.distance_meters ?? '',
+            finiteOrBlank(set.weight_kg),
+            finiteOrBlank(set.reps),
+            finiteOrBlank(set.rpe),
+            normalized.counted && normalized.loadComplete ? round1(normalized.volumeKg) : '',
+            finiteOrBlank(set.duration_seconds),
+            finiteOrBlank(set.distance_meters),
+            kind,
+            normalized.loadComplete ? round1(normalized.weightKg) : '',
+            normalized.bodyweightKg ?? '',
+            normalized.loadComplete ? 'true' : 'false',
+            round1(normalized.effectiveSets),
+            normalized.counted ? 'true' : 'false',
           ]
             .map(csvEscape)
             .join(','),
@@ -54,15 +74,29 @@ export function exportCsv(ctx) {
 }
 
 export function exportJson(cached) {
+  const workouts = sortByDateDesc(Array.isArray(cached.workouts) ? cached.workouts : []).map((workout) => ({
+    ...workout,
+    exercises: (workout.exercises ?? []).map((exercise) => ({
+      ...exercise,
+      sets: (exercise.sets ?? []).map((set, index) => ({ ...set, index: set.index ?? index, type: set.type ?? 'normal' })),
+    })),
+  }));
   return JSON.stringify(
     {
+      schemaVersion: 2,
       exportedAt: new Date().toISOString(),
+      timezone: 'UTC',
+      units: { weight: 'kg', distance: 'm', duration: 's' },
       syncedAt: cached.syncedAt ?? null,
+      lastCompleteSyncAt: cached.lastCompleteSyncAt ?? null,
+      measurementsSyncedAt: cached.measurementsSyncedAt ?? null,
+      templatesSyncedAt: cached.templatesSyncedAt ?? null,
+      routinesSyncedAt: cached.routinesSyncedAt ?? null,
       profile: cached.profile ?? null,
-      workouts: cached.workouts ?? [],
-      measurements: cached.measurements ?? [],
-      templates: cached.templates ?? [],
-      routines: cached.routines ?? [],
+      workouts,
+      measurements: sortByDateDesc(Array.isArray(cached.measurements) ? cached.measurements : [], 'date'),
+      templates: Array.isArray(cached.templates) ? cached.templates : [],
+      routines: Array.isArray(cached.routines) ? cached.routines : [],
     },
     null,
     2,

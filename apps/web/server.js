@@ -918,9 +918,10 @@ function goalStoreFor(session) {
 
 function goalsPayload(session, cached) {
   const derived = getDerived(cached, userKey(session));
-  const progress = derived.progress();
+  const goals = goalStoreFor(session);
+  const progress = derived.progress({ heightCm: goals.heightCm, targetWeightKg: goals.bodyweightGoalKg });
   const payload = goalProgress({
-    goals: goalStoreFor(session),
+    goals,
     overview: derived.overview(),
     weight: progress.weight,
     composition: progress.composition,
@@ -1235,8 +1236,9 @@ const routes = {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const derived = getDerived(cached, userKey(session));
+    const goals = goalStoreFor(session);
     sendJson(res, 200, {
-      ...derived.progress(),
+      ...derived.progress({ heightCm: goals.heightCm, targetWeightKg: goals.bodyweightGoalKg }),
       relativeStrength: relativeStrengthReport(derived.ctx),
     });
   },
@@ -1348,9 +1350,10 @@ const routes = {
     const cached = getCached(session);
     if (!cached) return sendJson(res, 404, { error: 'No data yet — sync first' });
     const derived = getDerived(cached, userKey(session));
+    const goals = goalStoreFor(session);
     const html = buildReportHtml({
       overview: derived.overview(),
-      progress: derived.progress(),
+      progress: derived.progress({ heightCm: goals.heightCm, targetWeightKg: goals.bodyweightGoalKg }),
       balance: muscleBalance(derived.ctx),
       quality: derived.quality(),
       goals: goalsPayload(session, cached),

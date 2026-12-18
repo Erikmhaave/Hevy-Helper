@@ -52,10 +52,10 @@ export function standardDeviation(values) {
 
 export function dayKey(iso) {
   if (!iso) return null;
-  const text = String(iso);
-  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
+  const text = String(iso).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return Number.isFinite(dayMs(text)) ? text : null;
   const date = new Date(text);
-  if (Number.isNaN(date.getTime())) return null;
+  if (!Number.isFinite(date.getTime())) return null;
   return date.toISOString().slice(0, 10);
 }
 
@@ -67,13 +67,17 @@ const dayMsCache = new Map();
  */
 export function dayMs(day) {
   if (!day) return NaN;
-  const key = String(day).slice(0, 10);
+  const key = String(day);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return NaN;
   const cached = dayMsCache.get(key);
   if (cached !== undefined) return cached;
   const [y, m, d] = key.split('-').map(Number);
-  const ms = Date.UTC(y, (m ?? 1) - 1, d ?? 1, 12);
-  dayMsCache.set(key, ms);
-  return ms;
+  const ms = Date.UTC(y, m - 1, d, 12);
+  const date = new Date(ms);
+  const valid = date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+  const result = valid ? ms : NaN;
+  dayMsCache.set(key, result);
+  return result;
 }
 
 export function addDays(day, count) {
@@ -100,9 +104,9 @@ export function monthKey(day) {
 }
 
 export function todayKey(now = new Date()) {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(now.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
@@ -134,12 +138,21 @@ export function downsample(series, max) {
   return out;
 }
 
+function compareDates(a, b, field) {
+  const aRaw = String(a?.[field] ?? '');
+  const bRaw = String(b?.[field] ?? '');
+  const aTime = new Date(aRaw).getTime();
+  const bTime = new Date(bRaw).getTime();
+  if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return aTime - bTime;
+  return aRaw.localeCompare(bRaw);
+}
+
 export function sortByDateAsc(list, field = 'start_time') {
-  return [...list].sort((a, b) => String(a[field] ?? '').localeCompare(String(b[field] ?? '')));
+  return [...list].sort((a, b) => compareDates(a, b, field));
 }
 
 export function sortByDateDesc(list, field = 'start_time') {
-  return [...list].sort((a, b) => String(b[field] ?? '').localeCompare(String(a[field] ?? '')));
+  return [...list].sort((a, b) => compareDates(b, a, field));
 }
 
 export function unique(list) {
@@ -153,8 +166,10 @@ export function percentage(part, whole) {
 
 export function slug(text) {
   return String(text ?? '')
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-|-$/g, '');
 }
 

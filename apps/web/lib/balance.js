@@ -161,6 +161,10 @@ function statusFor(weeklySets, daysSince, landmark) {
 
 /** @param {import('../types.js').TrainingContext} ctx */
 export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayKey() } = {}) {
+  const numericDays = Number(days);
+  days = Number.isFinite(numericDays) ? Math.min(3650, Math.max(1, Math.round(numericDays))) : BALANCE_WINDOW_DAYS;
+  endDay = dayKey(endDay) ?? todayKey();
+  const weekCount = Math.max(1, Math.ceil(days / 7));
   const startDay = addDays(endDay, -(days - 1));
   const recentStart = addDays(endDay, -(RECENT_DAYS - 1));
   const window = { startDay, endDay };
@@ -173,16 +177,16 @@ export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayK
 
   for (const workout of ctx.workouts) {
     const day = dayKey(workout.start_time);
-    if (!day) continue;
+    if (!day || day > endDay) continue;
     const attribution = muscleAttributionForWorkout(ctx, workout);
     for (const [muscle, sets] of attribution.entries()) {
       if (!lastTrained.has(muscle) || day > lastTrained.get(muscle)) lastTrained.set(muscle, day);
       if (day >= startDay && day <= endDay) {
         totals28.set(muscle, (totals28.get(muscle) ?? 0) + sets);
         sets28.set(muscle, (sets28.get(muscle) ?? 0) + 1);
-        const wk = Math.floor(daysBetween(startDay, day) / 7);
-        const bucket = weeklyMap.get(muscle) ?? [0, 0, 0, 0];
-        bucket[Math.min(3, wk)] = (bucket[Math.min(3, wk)] ?? 0) + sets;
+        const weekIndex = Math.min(weekCount - 1, Math.floor(daysBetween(startDay, day) / 7));
+        const bucket = weeklyMap.get(muscle) ?? Array(weekCount).fill(0);
+        bucket[weekIndex] += sets;
         weeklyMap.set(muscle, bucket);
       }
       if (day >= recentStart && day <= endDay) last7.set(muscle, (last7.get(muscle) ?? 0) + sets);
@@ -199,8 +203,8 @@ export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayK
     const landmark = landmarksFor(muscle);
     const last = lastTrained.get(muscle) ?? null;
     const daysSince = last ? daysBetween(last, endDay) : null;
-    const series = weeklyMap.get(muscle) ?? [0, 0, 0, 0];
-    const trendPerWeek = round1((series[3] ?? 0) - (series[0] ?? 0));
+    const series = weeklyMap.get(muscle) ?? Array(weekCount).fill(0);
+    const trendPerWeek = series.length > 1 ? round1((series[series.length - 1] - series[0]) / (series.length - 1)) : 0;
     muscles.push({
       muscle,
       label: MUSCLE_LABELS[muscle] ?? muscle,
@@ -228,6 +232,7 @@ export function muscleBalance(ctx, { days = BALANCE_WINDOW_DAYS, endDay = todayK
 
   return {
     windowDays: days,
+    weeklyBucketCount: weekCount,
     startDay,
     endDay,
     muscles,
@@ -282,6 +287,7 @@ const TYPE_MUSCLES = {
   push: [...PUSH_MUSCLES],
   pull: [...PULL_MUSCLES],
   legs: [...LOWER_MUSCLES],
+  lower: [...LOWER_MUSCLES],
   upper: [...UPPER_MUSCLES],
   full: [...UPPER_MUSCLES, ...LOWER_MUSCLES],
 };
@@ -295,14 +301,30 @@ function priorityFor(entry) {
   return round1(((0.55 * recovery) + (0.45 * deficit)) * overload);
 }
 
+function nextSplitType(split) {
+  const rotations = {
+    push_pull_legs: ['push', 'pull', 'legs'],
+    upper_lower: ['upper', 'legs'],
+    full_body: ['full'],
+  };
+  const rotation = rotations[split.split];
+  if (!rotation) return null;
+  const latest = split.days.map((day) => day.type).find((type) => rotation.includes(type));
+  if (!latest) return rotation[0];
+  return rotation[(rotation.indexOf(latest) + 1) % rotation.length];
+}
+
 /** @param {import('../types.js').TrainingContext} ctx */
 export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType = null } = {}) {
+  endDay = dayKey(endDay) ?? todayKey();
+  limit = Math.min(20, Math.max(1, Math.round(Number(limit) || 6)));
   const balance = muscleBalance(ctx, { endDay });
   const split = detectSplit(ctx);
   const todayIndex = weekdayIndex(endDay);
   const weekdayPlan = split.byWeekday[todayIndex] ?? null;
   const historicalType = weekdayPlan && weekdayPlan.count >= 2 && weekdayPlan.share >= 0.5 ? weekdayPlan.type : null;
-  const targetType = forceType ?? historicalType ?? (split.split === 'push_pull_legs' ? null : null);
+  const inferredType = !forceType && !historicalType ? nextSplitType(split) : null;
+  const targetType = forceType ?? historicalType ?? inferredType;
   const repertoire = exerciseList(ctx);
   const allowed = targetType ? new Set(TYPE_MUSCLES[targetType] ?? []) : null;
   const repertoireByMuscle = new Map();
@@ -316,6 +338,7 @@ export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType 
     .filter((entry) => !allowed || allowed.has(entry.muscle))
     .filter((entry) => entry.landmark && entry.muscle !== 'cardio' && entry.muscle !== 'full_body')
     .filter((entry) => entry.status.code !== 'excessive')
+    .filter((entry) => forceType || entry.daysSince == null || entry.daysSince >= REST_MUSCLE_DAYS)
     .filter((entry) => repertoireByMuscle.has(entry.muscle))
     .map((entry) => ({
       ...entry,
@@ -377,6 +400,7 @@ export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType 
 
   const rationale = [];
   if (historicalType) rationale.push(`${weekdayName(endDay)} is usually your ${historicalType} day (${weekdayPlan.count} of ${split.sessionsAnalyzed} recent sessions).`);
+  else if (inferredType) rationale.push(`Next in your recent ${split.label} rotation: ${inferredType}, adjusted for recovery and volume deficit.`);
   else rationale.push(`No consistent ${weekdayName(endDay)} pattern — prioritising by recovery and volume deficit.`);
   for (const entry of focus.slice(0, 3)) {
     rationale.push(
@@ -386,19 +410,38 @@ export function recommendToday(ctx, { endDay = todayKey(), limit = 6, forceType 
   const excessive = balance.muscles.filter((entry) => entry.status.code === 'excessive');
   if (excessive.length) rationale.push(`Already above MRV: ${excessive.map((entry) => entry.label).join(', ')} — leave these out.`);
 
-  const load = analyzeLoad(ctx);
-  const restAdvice =
-    load && load.acwr != null && load.acwr > 1.3
-      ? 'Acute:chronic workload is above 1.3 — keep today light or make it a mobility/cardio day.'
-      : focus.length === 0
-        ? 'Every tracked muscle is either fresh-off or above its volume ceiling — take the rest day.'
-        : null;
+  const load = analyzeLoad(ctx, { endDay });
+  const recentlyTrained = balance.muscles.filter((entry) => entry.daysSince != null && entry.daysSince < REST_MUSCLE_DAYS);
+  /** @type {string | null} */
+  let restAdvice = null;
+  if (load.acwr != null && load.acwr > 1.3) {
+    restAdvice = 'Acute:chronic workload is above 1.3 — keep today light or make it a mobility/cardio day.';
+  } else if (focus.length === 0 && ctx.workouts.length === 0) {
+    restAdvice = 'No training history is available yet — log a session or take a recovery day.';
+  } else if (focus.length === 0 && recentlyTrained.length) {
+    restAdvice = `${recentlyTrained.slice(0, 3).map((entry) => entry.label).join(', ')} trained within the last 48 hours — rest or choose mobility/cardio.`;
+  } else if (focus.length === 0 && excessive.length) {
+    restAdvice = 'Eligible muscles are above their volume ceiling — take a rest day or choose low-intensity cardio.';
+  } else if (focus.length === 0) {
+    restAdvice = 'No recovered muscle has a matching exercise and volume landmark — log more exercise variations or take a rest day.';
+  } else if (forceType && focus.some((entry) => entry.daysSince != null && entry.daysSince < REST_MUSCLE_DAYS)) {
+    restAdvice = 'Some selected muscles were trained within 48 hours — keep the session light.';
+  }
+  const inferredSessionType = focus.length
+    ? focus.every((entry) => entry.region === 'upper')
+      ? 'upper'
+      : focus.every((entry) => entry.region === 'lower')
+        ? 'lower'
+        : 'full'
+    : 'rest';
+  const suggestedSessionType = focus.length === 0 && !forceType ? 'rest' : targetType ?? inferredSessionType;
 
   return {
     date: endDay,
     weekday: weekdayName(endDay),
     split: { split: split.split, label: split.label, confidence: split.confidence },
-    suggestedSessionType: targetType ?? (focus.slice(0, 2).every((entry) => entry.region === 'upper') ? 'upper' : focus.slice(0, 2).every((entry) => entry.region === 'lower') ? 'lower' : 'full'),
+    suggestedSessionType,
+    isRestDay: suggestedSessionType === 'rest',
     focus: focus.map((entry) => ({
       muscle: entry.muscle,
       label: entry.label,

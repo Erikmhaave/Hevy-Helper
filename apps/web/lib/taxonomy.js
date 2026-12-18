@@ -147,14 +147,14 @@ function normalizeMuscle(value) {
 }
 
 export function inferFromTitle(title) {
-  const text = String(title ?? '').toLowerCase();
+  const text = String(title ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase();
   if (!text) return { primary: 'other', secondary: [], equipment: 'other', source: 'inferred' };
   for (const [pattern, primary, secondary, equipment] of RULES) {
     if (!pattern.test(text)) continue;
     const inferredEquipment = equipment ?? EQUIPMENT_RULES.find(([p]) => p.test(text))?.[1] ?? 'other';
     return {
       primary,
-      secondary: secondary.filter((muscle) => muscle !== primary),
+      secondary: [...new Set(secondary.filter((muscle) => muscle !== primary))],
       equipment: inferredEquipment,
       source: 'inferred',
     };
@@ -175,7 +175,7 @@ export function normalizeTemplate(template) {
     title: template.title ?? null,
     type: template.type ?? null,
     primary,
-    secondary: secondary.filter((muscle) => muscle !== primary),
+    secondary: [...new Set(secondary.filter((muscle) => muscle !== primary))],
     equipment: template.equipment ?? inferFromTitle(template.title).equipment,
     isCustom: !!template.is_custom,
     source: 'hevy',
@@ -196,20 +196,37 @@ export function buildTaxonomy(templates = [], workouts = []) {
   }
 
   let inferred = 0;
+  let exercises = 0;
+  let exercisesFromHevy = 0;
+  let exercisesInferred = 0;
+  let unclassified = 0;
   const seenTitles = new Map();
   for (const workout of workouts ?? []) {
     for (const exercise of workout.exercises ?? []) {
+      exercises += 1;
       const title = exercise.title;
-      if (!title) continue;
       const id = exercise.exercise_template_id;
-      if (id && byTemplateId.has(id)) continue;
       const key = slug(title);
-      if (byTitle.has(key)) continue;
+      const matched = id && byTemplateId.has(id) ? byTemplateId.get(id) : byTitle.get(key);
+      if (matched?.source === 'hevy') {
+        exercisesFromHevy += 1;
+        if (matched.primary === 'other') unclassified += 1;
+        continue;
+      }
+      if (matched) {
+        exercisesInferred += 1;
+        if (matched.primary === 'other') unclassified += 1;
+        continue;
+      }
+      const inference = inferFromTitle(title);
+      exercisesInferred += 1;
+      if (inference.primary === 'other') unclassified += 1;
+      if (!title) continue;
       if (!seenTitles.has(key)) {
-        seenTitles.set(key, { ...inferFromTitle(title), id: id ?? null, title, type: null, isCustom: true });
+        seenTitles.set(key, { ...inference, id: id ?? null, title, type: null, isCustom: true });
         inferred += 1;
       }
-      if (id && !byTemplateId.has(id)) byTemplateId.set(id, seenTitles.get(key));
+      if (id) byTemplateId.set(id, seenTitles.get(key));
     }
   }
 
@@ -229,7 +246,16 @@ export function buildTaxonomy(templates = [], workouts = []) {
     resolve,
     hasTemplateData: fromHevy > 0,
     get: (templateId) => (templateId ? byTemplateId.get(templateId) ?? null : null),
-    coverage: { fromHevy, inferred, known: byTemplateId.size },
+    coverage: {
+      fromHevy,
+      inferred,
+      known: byTemplateId.size,
+      exercises,
+      exercisesFromHevy,
+      exercisesInferred,
+      unclassified,
+      exerciseCoveragePct: exercises ? Math.round((exercisesFromHevy / exercises) * 1000) / 10 : null,
+    },
   };
 }
 

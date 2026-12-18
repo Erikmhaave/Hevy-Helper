@@ -15,41 +15,50 @@ export function lombardi(weightKg, reps) {
   return weightKg * Math.pow(reps, 0.1);
 }
 
+function effectiveRepsFor(reps, rpe) {
+  const count = num(reps);
+  if (!Number.isInteger(count) || count < 1 || count > MAX_1RM_REPS) return null;
+  const rating = Number(rpe);
+  const rir = Number.isFinite(rating) && rating > 0 ? clamp(10 - rating, 0, 6) : 0;
+  const effectiveReps = count + rir;
+  if (effectiveReps > FATIGUE_MAX_REPS) return null;
+  return { count, effectiveReps, rir };
+}
+
+function formulaMean(weight, reps) {
+  return (epley(weight, reps) + brzycki(weight, reps) + lombardi(weight, reps)) / 3;
+}
+
 export function estimate1rm(weightKg, reps) {
   const weight = num(weightKg);
   const count = num(reps);
-  if (!(weight > 0) || !(count >= 1) || count > MAX_1RM_REPS) return null;
-  return (epley(weight, count) + brzycki(weight, count) + lombardi(weight, count)) / 3;
+  if (!(weight > 0) || !Number.isInteger(count) || count < 1 || count > MAX_1RM_REPS) return null;
+  return formulaMean(weight, count);
 }
 
 export function estimate1rmRpe(weightKg, reps, rpe) {
   const weight = num(weightKg);
-  const count = num(reps);
-  if (!(weight > 0) || !(count >= 1)) return null;
-  const rating = Number(rpe);
-  const rir = Number.isFinite(rating) && rating > 0 ? clamp(10 - rating, 0, 6) : 0;
-  const effectiveReps = Math.min(FATIGUE_MAX_REPS, count + rir);
-  if (effectiveReps > FATIGUE_MAX_REPS) return null;
-  return (epley(weight, effectiveReps) + brzycki(weight, effectiveReps) + lombardi(weight, effectiveReps)) / 3;
+  const adjusted = effectiveRepsFor(reps, rpe);
+  if (!(weight > 0) || !adjusted) return null;
+  return formulaMean(weight, adjusted.effectiveReps);
 }
 
 export function estimate1rmBand(weightKg, reps, rpe) {
   const weight = num(weightKg);
-  const count = num(reps);
-  if (!(weight > 0) || !(count >= 1)) return null;
-  const rating = Number(rpe);
-  const rir = Number.isFinite(rating) && rating > 0 ? clamp(10 - rating, 0, 6) : 0;
-  const effectiveReps = Math.min(FATIGUE_MAX_REPS, count + rir);
+  const adjusted = effectiveRepsFor(reps, rpe);
+  if (!(weight > 0) || !adjusted) return null;
+  const { count, effectiveReps, rir } = adjusted;
   const values = [epley(weight, effectiveReps), brzycki(weight, effectiveReps), lombardi(weight, effectiveReps)];
   const low = Math.min(...values);
   const high = Math.max(...values);
-  const mid = (low + high) / 2;
+  const mean = formulaMean(weight, effectiveReps);
   return {
-    kg: round1(mid),
+    kg: round1(mean),
     lowKg: round1(low),
     highKg: round1(high),
-    spreadPct: mid > 0 ? Math.round(((high - low) / mid) * 1000) / 10 : 0,
-    effectiveReps: Math.round(effectiveReps * 10) / 10,
+    spreadPct: mean > 0 ? Math.round(((high - low) / mean) * 1000) / 10 : 0,
+    reps: count,
+    effectiveReps,
     rir,
   };
 }
@@ -91,21 +100,18 @@ export const STRENGTH_REFERENCE = {
   pullUp: { label: 'Weighted pull-up', patterns: [/pull.?up|chin.?up/], ratios: [0, 0.1, 0.25, 0.45, 0.65] },
 };
 
-const TIERS = ['untrained', 'novice', 'intermediate', 'advanced', 'elite'];
+const TIERS = ['untrained', 'novice', 'intermediate', 'advanced', 'elite', 'world_class'];
 
 export function classifyRelativeStrength(ratio, ratios) {
-  if (!(ratio > 0)) return null;
-  let tier = 'untrained';
-  for (let i = 0; i < ratios.length; i += 1) {
-    if (ratio >= ratios[i]) tier = TIERS[i];
-  }
-  const nextIndex = TIERS.indexOf(tier) + 1;
-  const next = ratios[nextIndex] ?? null;
+  if (!(ratio > 0) || !Array.isArray(ratios) || !ratios.length) return null;
+  let level = 0;
+  while (level < ratios.length && ratio >= ratios[level]) level += 1;
+  const next = level < ratios.length ? ratios[level] : null;
   return {
-    tier,
+    tier: TIERS[Math.min(level, TIERS.length - 1)],
     ratio: Math.round(ratio * 100) / 100,
-    nextTier: next == null ? null : TIERS[nextIndex],
-    toNextKgRatio: next == null ? null : Math.round((next - ratio) * 100) / 100,
+    nextTier: next == null ? null : TIERS[level + 1] ?? null,
+    toNextKgRatio: next == null ? null : Math.round(Math.max(0, next - ratio) * 100) / 100,
   };
 }
 

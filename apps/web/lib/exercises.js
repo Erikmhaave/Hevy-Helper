@@ -1,5 +1,5 @@
 import { dayKey, round1, todayKey, addDays, daysBetween, sortByDateAsc } from './util.js';
-import { exerciseKeyOf } from './context.js';
+import { exerciseKeyOf, exerciseTotalsByKey } from './context.js';
 import { warmupRamp, MAX_1RM_REPS } from './strength.js';
 import { linearRegression } from './progress.js';
 
@@ -20,9 +20,7 @@ export function buildExerciseIndex(ctx) {
   for (const workout of chronological) {
     const day = dayKey(workout.start_time);
     if (!day) continue;
-    for (const exercise of workout.exercises ?? []) {
-      const key = exerciseKeyOf(exercise);
-      const stats = ctx.exerciseTotals(workout, exercise);
+    for (const [key, stats] of exerciseTotalsByKey(ctx, workout)) {
       /** @type {import('../types.js').ExerciseRecord} */
       const entry = index.get(key) ?? {
         key,
@@ -53,6 +51,8 @@ export function buildExerciseIndex(ctx) {
         topReps: stats.topReps,
         e1rmKg: stats.e1rmKg,
         heaviestKg: stats.heaviestKg,
+        heaviestSet: stats.heaviestSet,
+        repSet: stats.repSet,
         kind: stats.kind,
         isPr: false,
         prKinds: /** @type {string[]} */ ([]),
@@ -64,11 +64,11 @@ export function buildExerciseIndex(ctx) {
       if (stats.heaviestKg > entry.bestWeightKg) {
         const previous = entry.bestWeightKg;
         entry.bestWeightKg = stats.heaviestKg;
-        pushPr('weight', stats.heaviestKg, { previous, reps: stats.topSet?.reps ?? null });
+        pushPr('weight', stats.heaviestKg, { previous, reps: stats.heaviestSet?.reps ?? null });
       }
       if (stats.topReps > entry.bestReps && stats.heaviestKg > 0) {
         entry.bestReps = stats.topReps;
-        pushPr('reps', stats.topReps, { weightKg: stats.heaviestKg });
+        pushPr('reps', stats.topReps, { weightKg: stats.repSet?.weightKg ?? null });
       }
       if (stats.e1rmKg > entry.bestE1rmKg) {
         const previous = entry.bestE1rmKg;
@@ -112,13 +112,14 @@ function detectE1rmPlateau(sessions) {
   const points = recent.map((session) => ({ x: timeX(session.date), y: session.e1rmKg }));
   const reg = linearRegression(points);
   const slopePerWeek = reg.slope * 7;
-  if (!(slopePerWeek <= 0.05 && reg.r2 > 0.3)) return null;
+  const flat = recent.every((session) => session.e1rmKg === recent[0].e1rmKg);
+  if (!(slopePerWeek <= 0.05 && (flat || reg.r2 > 0.3))) return null;
   const best = Math.max(...recent.map((session) => session.e1rmKg));
   const latest = recent[recent.length - 1].e1rmKg;
   return {
     kind: 'e1rm',
     slopePerWeek: round1(slopePerWeek),
-    r2: Math.round(reg.r2 * 1000) / 1000,
+    r2: flat ? 1 : Math.round(reg.r2 * 1000) / 1000,
     bestE1rmKg: best,
     latestE1rmKg: round1(latest),
     sessions: recent.length,
@@ -130,8 +131,11 @@ function detectVolumePlateau(sessions) {
   if (recent.length < VOLUME_PLATEAU_WINDOW) return null;
   const volumes = recent.map((session) => session.volumeKg);
   const peak = Math.max(...volumes);
+  const low = Math.min(...volumes);
   const latest = volumes[volumes.length - 1];
-  if (latest > peak * 0.95) return null;
+  const flat = peak > 0 && (peak - low) / peak <= 0.05;
+  const dropped = latest < peak * 0.95;
+  if (!flat && !dropped) return null;
   return {
     kind: 'volume',
     peakVolumeKg: peak,
@@ -153,65 +157,102 @@ export function exerciseProgression(entry) {
     };
   }
   const last = sessions[sessions.length - 1];
-  const workingSets = last.topSet ? [last.topSet] : [];
-  const topWeight = last.topSet?.weightKg ?? 0;
-  const topReps = last.topSet?.reps ?? last.topReps ?? 0;
-
-  let failStreak = 0;
-  for (let i = sessions.length - 1; i >= 0; i -= 1) {
-    const session = sessions[i];
-    const weight = session.topSet?.weightKg ?? 0;
-    const reps = session.topSet?.reps ?? 0;
-    if (weight === 0 && reps === 0) continue;
-    if (weight >= topWeight && reps < TARGET_REP_BAND.high) failStreak += 1;
-    else break;
-  }
-
-  if (topWeight <= 0) {
+  const kind = last.kind ?? entry.kind;
+  if (kind === 'timed' || kind === 'distance') {
     return {
-      status: 'add_reps',
-      targetWeightKg: 0,
-      targetReps: TARGET_REP_BAND.high,
-      failStreak,
-      message: `Bodyweight or unweighted work: aim for ${TARGET_REP_BAND.high} reps per set, then add load.`,
+      status: 'no-data',
+      targetWeightKg: null,
+      targetReps: null,
+      failStreak: 0,
+      message: 'Use duration or distance targets for this exercise instead of rep-based load progression.',
+    };
+  }
+  const weightOf = (session) => session.topSet?.weightKg ?? 0;
+  const repsOf = (session) => session.topSet?.reps ?? session.topReps ?? 0;
+  const topWeight = weightOf(last);
+  const topReps = repsOf(last);
+  if (topReps <= 0) {
+    return {
+      status: 'no-data',
+      targetWeightKg: null,
+      targetReps: null,
+      failStreak: 0,
+      message: 'Log reps with your working sets to unlock progression tracking.',
     };
   }
 
+  let failStreak = topReps < TARGET_REP_BAND.high ? 1 : 0;
+  for (let index = sessions.length - 2; index >= 0; index -= 1) {
+    const previous = sessions[index];
+    const newer = sessions[index + 1];
+    if (weightOf(previous) !== topWeight || weightOf(newer) !== topWeight || repsOf(previous) !== repsOf(newer)) break;
+    failStreak += 1;
+  }
+
+  if (topWeight <= 0) {
+    if (topReps >= TARGET_REP_BAND.high) {
+      return {
+        status: 'add_weight',
+        targetWeightKg: MIN_WEIGHT_INCREMENT_KG,
+        targetReps: TARGET_REP_BAND.low,
+        failStreak,
+        message: `Bodyweight top set reached ${topReps} reps — add ${MIN_WEIGHT_INCREMENT_KG} kg external load and aim for ${TARGET_REP_BAND.low}.`,
+      };
+    }
+    const targetReps = Math.min(TARGET_REP_BAND.high, topReps + 1);
+    return {
+      status: 'add_reps',
+      targetWeightKg: 0,
+      targetReps,
+      failStreak,
+      message: `Bodyweight or unweighted work: aim for ${targetReps} reps per set, then add load at ${TARGET_REP_BAND.high}.`,
+    };
+  }
+
+  const assisted = kind === 'assisted';
   if (failStreak >= DELOAD_AFTER_FAILED_SESSIONS) {
-    const deloadWeight = Math.max(MIN_WEIGHT_INCREMENT_KG, Math.round((topWeight * DELOAD_FACTOR) / MIN_WEIGHT_INCREMENT_KG) * MIN_WEIGHT_INCREMENT_KG);
+    const deloadWeight = assisted
+      ? round1(topWeight + Math.max(MIN_WEIGHT_INCREMENT_KG, topWeight * (1 - DELOAD_FACTOR)))
+      : round1(Math.floor((topWeight * DELOAD_FACTOR) / MIN_WEIGHT_INCREMENT_KG) * MIN_WEIGHT_INCREMENT_KG);
     return {
       status: 'deload',
       targetWeightKg: deloadWeight,
       targetReps: TARGET_REP_BAND.low,
       failStreak,
-      message: `${failStreak} sessions stuck at ${topWeight} kg — deload to ${deloadWeight} kg for ${TARGET_REP_BAND.low} reps and build back up.`,
+      message: assisted
+        ? `${failStreak} sessions stuck at ${topWeight} kg assistance — increase assistance to ${deloadWeight} kg for ${TARGET_REP_BAND.low} reps.`
+        : `${failStreak} sessions stuck at ${topWeight} kg — deload to ${deloadWeight} kg for ${TARGET_REP_BAND.low} reps and build back up.`,
     };
   }
 
   if (topReps >= TARGET_REP_BAND.high) {
-    const next = round1(topWeight + MIN_WEIGHT_INCREMENT_KG);
+    const next = assisted ? Math.max(0, round1(topWeight - MIN_WEIGHT_INCREMENT_KG)) : round1(topWeight + MIN_WEIGHT_INCREMENT_KG);
     return {
       status: 'add_weight',
       targetWeightKg: next,
       targetReps: TARGET_REP_BAND.low,
       failStreak,
-      message: `Top set reached ${topReps} reps at ${topWeight} kg — add ${MIN_WEIGHT_INCREMENT_KG} kg and aim for ${TARGET_REP_BAND.low}.`,
+      message: assisted
+        ? `Top set reached ${topReps} reps with ${topWeight} kg assistance — reduce assistance to ${next} kg and aim for ${TARGET_REP_BAND.low}.`
+        : `Top set reached ${topReps} reps at ${topWeight} kg — add ${MIN_WEIGHT_INCREMENT_KG} kg and aim for ${TARGET_REP_BAND.low}.`,
     };
   }
 
+  const targetReps = Math.min(TARGET_REP_BAND.high, topReps + 1);
   return {
     status: 'add_rep',
     targetWeightKg: topWeight,
-    targetReps: Math.min(TARGET_REP_BAND.high, Math.max(TARGET_REP_BAND.low, topReps + 1)),
+    targetReps,
     failStreak,
-    message: `Stay at ${topWeight} kg and add a rep: target ${Math.min(TARGET_REP_BAND.high, topReps + 1)} reps before increasing weight.`,
+    message: `Stay at ${topWeight} kg and add a rep: target ${targetReps} reps before increasing weight.`,
   };
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
 export function exerciseList(ctx) {
   const index = buildExerciseIndex(ctx);
-  const nowT = Date.now();
+  const today = todayKey();
+  const frequencyCutoff = addDays(today, -182);
   const out = [];
   for (const entry of index.values()) {
     const sessions = entry.sessions;
@@ -220,9 +261,9 @@ export function exerciseList(ctx) {
     const totalReps = sessions.reduce((total, session) => total + session.reps, 0);
     const totalVolume = sessions.reduce((total, session) => total + session.volumeKg, 0);
     const FREQ_WINDOW_DAYS = 183;
-    const recent = sessions.filter((session) => nowT - new Date(`${session.date}T12:00:00Z`).getTime() <= FREQ_WINDOW_DAYS * 86_400_000);
-    const spanDays = recent.length
-      ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, (nowT - new Date(`${recent[0].date}T12:00:00Z`).getTime()) / 86_400_000))
+    const recent = sessions.filter((session) => session.date >= frequencyCutoff && session.date <= today);
+    const spanDays = entry.firstDone
+      ? Math.min(FREQ_WINDOW_DAYS, Math.max(7, daysBetween(entry.firstDone, today) + 1))
       : FREQ_WINDOW_DAYS;
     const trend = trendFor(sessions, 'e1rmKg');
     const rpeValues = sessions.filter((session) => session.avgRpe != null).map((session) => session.avgRpe ?? 0);
@@ -245,6 +286,7 @@ export function exerciseList(ctx) {
       volumeKg: Math.round(totalVolume),
       setsPerSession: sessions.length ? round1(totalSets / sessions.length) : 0,
       frequencyPerWeek: round1(recent.length / (spanDays / 7)),
+      frequencyWindowDays: spanDays,
       avgRpe: rpeValues.length ? round1(rpeValues.reduce((total, value) => total + value, 0) / rpeValues.length) : null,
       bestWeightKg: round1(entry.bestWeightKg),
       bestReps: entry.bestReps,
@@ -293,8 +335,7 @@ export function resolveExerciseKey(ctx, query) {
   const matches = list.filter((entry) => entry.title.toLowerCase().includes(needle));
   if (matches.length === 1) return { entry: matches[0] };
   if (matches.length > 1) {
-    const longest = matches.reduce((best, entry) => (entry.title.length > best.title.length ? entry : best), matches[0]);
-    return { entry: longest, alternatives: matches.filter((entry) => entry !== longest).slice(0, 6).map((entry) => entry.title) };
+    return { candidates: matches.slice(0, 8).map((entry) => entry.title) };
   }
   return { candidates: list.slice(0, 8).map((entry) => entry.title) };
 }
