@@ -330,12 +330,17 @@ export function resolveExerciseKey(ctx, query) {
   const list = exerciseList(ctx);
   const needle = String(query ?? '').trim().toLowerCase();
   if (!needle) return { candidates: list.slice(0, 8).map((entry) => entry.title) };
-  const exact = list.find((entry) => entry.key === query || entry.title.toLowerCase() === needle);
-  if (exact) return { entry: exact };
+  const exactKey = list.find((entry) => entry.key === query);
+  if (exactKey) return { entry: exactKey };
+  const exactTitles = list.filter((entry) => entry.title.toLowerCase() === needle);
+  if (exactTitles.length === 1) return { entry: exactTitles[0] };
+  if (exactTitles.length > 1) {
+    return { ambiguous: true, candidates: exactTitles.slice(0, 8).map((entry) => `${entry.title} (${entry.key})`) };
+  }
   const matches = list.filter((entry) => entry.title.toLowerCase().includes(needle));
   if (matches.length === 1) return { entry: matches[0] };
   if (matches.length > 1) {
-    return { candidates: matches.slice(0, 8).map((entry) => entry.title) };
+    return { ambiguous: true, candidates: matches.slice(0, 8).map((entry) => `${entry.title} (${entry.key})`) };
   }
   return { candidates: list.slice(0, 8).map((entry) => entry.title) };
 }

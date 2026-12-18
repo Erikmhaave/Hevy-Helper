@@ -1,7 +1,7 @@
 import { $, api, escapeHtml, fmtDateTime, requestHeaders, showToast } from './core.js';
 import { renderMarkdown } from './markdown.js';
+import { SseParser } from './sse.js';
 
-let chatHistory = [];
 let serverKeyAvailable = false;
 
 export function setServerKeyAvailable(value) {
@@ -45,7 +45,7 @@ function renderSources(bubble, calls, meta) {
     }</ul>
     ${
       meta
-        ? `<p class="fineprint">${meta.rounds} round${meta.rounds === 1 ? '' : 's'} · ~${meta.promptTokensEst} prompt tokens · ${meta.toolResultBytes} B tool results · data synced ${meta.dataSyncedAt ? fmtDateTime(meta.dataSyncedAt) : 'never'}${meta.budget ? ` · ${meta.budget.used}/${meta.budget.limit} requests this hour` : ''}</p>`
+        ? `<p class="fineprint">${meta.rounds} round${meta.rounds === 1 ? '' : 's'} · ~${meta.promptTokensEst} prompt tokens · ${meta.toolResultBytes} B tool results · data synced ${meta.dataSyncedAt ? fmtDateTime(meta.dataSyncedAt) : 'never'}${meta.budget ? ` · ${meta.budget.used}/${meta.budget.limit} requests this hour` : ''}${meta.costUsd != null ? ` · $${meta.costUsd} estimated` : ''}${['round_limit', 'tool_budget'].includes(meta.finishReason) ? ` · <span class="warn">${escapeHtml(meta.finishReason)}</span>` : ''}</p>`
         : ''
     }
   </details>`;
@@ -58,16 +58,22 @@ async function renderChatHistory() {
   try {
     const data = await api('/api/chat');
     if (!data.messages?.length) {
-      chatHistory = [];
       log.innerHTML = '';
       return;
     }
-    chatHistory = data.messages.map((message) => ({ role: message.role, content: message.content }));
     log.innerHTML = '';
-    for (const message of data.messages) appendChatMsg(message.role, message.content);
+    for (const message of data.messages) {
+      const bubble = appendChatMsg(message.role, message.content);
+      if (message.error) {
+        bubble.classList.add('error');
+        if (!message.content) bubble.querySelector('.msg-body').textContent = message.error;
+      }
+      const calls = (message.toolCalls ?? []).map((call) => typeof call === 'string' ? { name: call, arguments: {}, bytes: 0 } : call);
+      renderSources(bubble, calls, message.meta ?? null);
+    }
     setAiStatus(`Restored ${data.messages.length} messages${data.updatedAt ? ` · saved ${fmtDateTime(data.updatedAt)}` : ''}`);
   } catch {
-    chatHistory = [];
+    log.innerHTML = '';
   }
 }
 
@@ -77,7 +83,7 @@ export async function loadAiPreview() {
     const preview = await api('/api/analyze/preview');
     $('ai-inspector-body').innerHTML = `
       <p class="fineprint">${escapeHtml(preview.privacy.sendsToMistral)}.</p>
-      <p class="fineprint">Contract: ${preview.toolCount} tools · ~${preview.contractTokensEst} tokens · max ${preview.limits.maxRounds} rounds · ${preview.limits.toolResultBudgetBytes} B tool budget · ${preview.limits.perToolResultMaxBytes} B per result · ${preview.limits.requestsPerHour} requests/hour.</p>
+      <p class="fineprint">Contract: ${preview.toolCount} tools · ~${preview.contractTokensEst} tokens · max ${preview.limits.maxRounds} rounds · ${preview.limits.toolResultBudgetBytes} B tool budget · ${preview.limits.perToolResultMaxBytes} B per result · ${preview.limits.maxParallelToolCalls} parallel calls · ${preview.limits.requestsPerHour} requests/hour · $${preview.limits.costLimitUsd} estimated cost/hour.</p>
       <p class="fineprint">Cache: ${preview.data.workouts} workouts, ${preview.data.templates} templates, ${preview.data.routines} routines, ${preview.data.measurements} measurements · synced ${preview.data.syncedAt ? fmtDateTime(preview.data.syncedAt) : 'never'}${preview.data.stale ? ' <span class="warn">(stale)</span>' : ''}.</p>
       <details><summary>Tool list (${preview.toolCount})</summary><ul>${preview.tools
         .map((tool) => `<li><code>${escapeHtml(tool.name)}</code> — ${escapeHtml(String(tool.description).split('.')[0])}</li>`)
@@ -147,7 +153,6 @@ export async function newChat() {
   try {
     const res = await fetch('/api/chat', { method: 'DELETE', headers: requestHeaders() });
     if (!res.ok) throw new Error('Could not clear the saved conversation');
-    chatHistory = [];
     $('chat-log').innerHTML = '';
     setAiStatus('');
     $('ai-prompt').focus();
@@ -175,7 +180,6 @@ export async function sendChat() {
   setAiStatus(`Streaming · ${model}…`);
   appendChatMsg('user', prompt);
   input.value = '';
-  chatHistory.push({ role: 'user', content: prompt });
   const bubble = appendChatMsg('assistant', '');
   const bubbleBody = bubble.querySelector('.msg-body');
   const calls = [];
@@ -197,61 +201,53 @@ export async function sendChat() {
     const res = await fetch('/api/analyze', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ messages: chatHistory, model }),
+      body: JSON.stringify({ message: prompt, model }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || `Request failed (${res.status})`);
     }
+    if (!res.body) throw new Error('Streaming response has no body');
     const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
+    const parser = new SseParser({
+      onData: (data) => {
+        let chunk;
+        try {
+          chunk = JSON.parse(data);
+        } catch {
+          throw new Error('Malformed JSON in streaming response');
+        }
+        if (chunk.meta) meta = chunk.meta;
+        if (chunk.error) throw new Error(chunk.error);
+        if (chunk.reset) {
+          full = '';
+          bubbleBody.innerHTML = '<span class="thinking">Checking your data…</span>';
+          return;
+        }
+        if (chunk.tool) {
+          calls.push(chunk.tool);
+          setAiStatus(`Reading ${chunk.tool.name.replace(/_/g, ' ')}…`);
+          return;
+        }
+        if (chunk.meta) return;
+        if (typeof chunk.delta === 'string' && chunk.delta) {
+          full += chunk.delta;
+          schedulePaint();
+        }
+      },
+    });
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let index;
-      while ((index = buffer.indexOf('\n\n')) !== -1) {
-        const raw = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        for (const line of raw.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (!data || data === '[DONE]') continue;
-          let chunk;
-          try {
-            chunk = JSON.parse(data);
-          } catch {
-            continue;
-          }
-          if (chunk.error) throw new Error(chunk.error);
-          if (chunk.reset) {
-            full = '';
-            bubbleBody.innerHTML = '<span class="thinking">Checking your data…</span>';
-            continue;
-          }
-          if (chunk.tool) {
-            calls.push(chunk.tool);
-            setAiStatus(`Reading ${chunk.tool.name.replace(/_/g, ' ')}…`);
-            continue;
-          }
-          if (chunk.meta) {
-            meta = chunk.meta;
-            continue;
-          }
-          if (typeof chunk.delta === 'string' && chunk.delta) {
-            full += chunk.delta;
-            schedulePaint();
-          }
-        }
-      }
+      parser.push(value);
     }
+    if (!parser.end()) throw new Error('Streaming response ended before completion');
     bubbleBody.innerHTML = renderMarkdown(full) || '<em>Empty response.</em>';
-    chatHistory.push({ role: 'assistant', content: full });
     renderSources(bubble, calls, meta);
     const used = calls.length ? ` · ${calls.length} tool call${calls.length === 1 ? '' : 's'}` : ' · no tool calls';
     const budget = meta?.budget ? ` · ${meta.budget.used}/${meta.budget.limit} this hour` : '';
-    setAiStatus(`Done · ${model}${used}${budget}`);
+    const cost = meta?.costUsd != null ? ` · $${meta.costUsd} estimated` : '';
+    setAiStatus(`Done · ${model}${used}${budget}${cost}`);
   } catch (err) {
     bubbleBody.textContent = `Error: ${err.message}`;
     bubble.classList.add('error');

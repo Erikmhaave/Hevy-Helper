@@ -483,13 +483,13 @@ export function volumeLandmarkReport(ctx, { endDay = todayKey() } = {}) {
 }
 
 /** @param {import('../types.js').TrainingContext} ctx */
-export function antagonistReport(ctx, { endDay = todayKey() } = {}) {
-  const report = relativeRatios(ctx, endDay);
+export function antagonistReport(ctx, { endDay = todayKey(), days = BALANCE_WINDOW_DAYS } = {}) {
+  const report = relativeRatios(ctx, endDay, days);
   return report;
 }
 
-function relativeRatios(ctx, endDay) {
-  const balance = muscleBalance(ctx, { endDay });
+function relativeRatios(ctx, endDay, days) {
+  const balance = muscleBalance(ctx, { endDay, days });
   const push = balance.balance.pushWeeklySets;
   const pull = balance.balance.pullWeeklySets;
   const upper = balance.balance.upperWeeklySets;

@@ -8,6 +8,14 @@ import { SecureFileStore, JsonCache } from './lib/store.js';
 import { workoutStats } from './lib/analytics.js';
 import { exerciseDetailFor, personalRecordsFor, recordTimeline, allTimeRecords } from './lib/exercises.js';
 import { SYSTEM_PROMPT, TOOL_DEFINITIONS, createToolRunner, estimateTokens } from './lib/coach.js';
+import {
+  AiProtocolError,
+  MAX_PARALLEL_TOOL_CALLS,
+  MIN_TOOL_RESULT_BYTES,
+  encodeToolResult,
+  readMistralStream,
+  validateToolCalls,
+} from './lib/ai-protocol.js';
 import { getDerived, invalidateDerived } from './lib/derived.js';
 import { muscleBalance, recommendToday, detectSplit, trainingGaps, volumeLandmarkReport, antagonistReport } from './lib/balance.js';
 import { comparePeriods, relativeStrengthReport } from './lib/period.js';
@@ -73,6 +81,9 @@ const config = {
   templateTtlDays: numberEnv('TEMPLATE_TTL_DAYS', 30, 0, 3650),
   routineTtlHours: numberEnv('ROUTINE_TTL_HOURS', 12, 0, 24 * 365),
   aiRequestsPerHour: numberEnv('AI_REQUESTS_PER_HOUR', 40, 1, 10000, true),
+  aiCostLimitUsd: numberEnv('AI_COST_LIMIT_USD', 5, 0, 10000),
+  aiInputCostPer1K: numberEnv('AI_INPUT_COST_PER_1K', 0.0002, 0, 1000),
+  aiOutputCostPer1K: numberEnv('AI_OUTPUT_COST_PER_1K', 0.0006, 0, 1000),
   chatHistoryLimit: numberEnv('CHAT_HISTORY_LIMIT', 80, 1, 500, true),
 };
 
@@ -559,17 +570,28 @@ const AI_TOOL_RESULT_BUDGET = 40 * 1024;
 const AI_TOOL_RESULT_MAX = 12 * 1024;
 
 const aiUsage = new Map();
+const aiActiveConversations = new Set();
 
-function aiBudget(session) {
+function aiBudget(key) {
   const now = Date.now();
-  const entry = aiUsage.get(session.sid) ?? { windowStart: now, count: 0 };
+  const entry = aiUsage.get(key) ?? { windowStart: now, count: 0, costUsd: 0, inputTokens: 0, outputTokens: 0 };
   if (now - entry.windowStart > 3_600_000) {
     entry.windowStart = now;
     entry.count = 0;
+    entry.costUsd = 0;
+    entry.inputTokens = 0;
+    entry.outputTokens = 0;
   }
   entry.count += 1;
-  aiUsage.set(session.sid, entry);
-  return { allowed: entry.count <= config.aiRequestsPerHour, count: entry.count, limit: config.aiRequestsPerHour };
+  aiUsage.set(key, entry);
+  return {
+    allowed: entry.count <= config.aiRequestsPerHour && entry.costUsd < config.aiCostLimitUsd,
+    count: entry.count,
+    limit: config.aiRequestsPerHour,
+    costUsd: entry.costUsd,
+    costLimitUsd: config.aiCostLimitUsd,
+    entry,
+  };
 }
 
 async function readErrorDetail(upstream) {
@@ -605,17 +627,6 @@ function mistralErrorHint(status) {
   return 'see the message above';
 }
 
-function parseToolArguments(raw) {
-  const text = String(raw ?? '').trim();
-  if (!text) return {};
-  try {
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 function requestMistral({ model, messages, apiKey, signal, tools }) {
   const payload = {
     model,
@@ -637,58 +648,6 @@ function requestMistral({ model, messages, apiKey, signal, tools }) {
   });
 }
 
-async function readMistralStream(resMistral, handlers = {}) {
-  const reader = resMistral.body.getReader();
-  const decoder = new TextDecoder();
-  const toolCalls = new Map();
-  let buffer = '';
-  let content = '';
-  let finishReason = null;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let index;
-    while ((index = buffer.indexOf('\n\n')) !== -1) {
-      const raw = buffer.slice(0, index);
-      buffer = buffer.slice(index + 2);
-      for (const line of raw.split('\n')) {
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        let chunk;
-        try {
-          chunk = JSON.parse(data);
-        } catch {
-          continue;
-        }
-        const choice = chunk.choices?.[0];
-        if (!choice) continue;
-        if (choice.finish_reason) finishReason = choice.finish_reason;
-        const delta = choice.delta ?? {};
-        for (const call of delta.tool_calls ?? []) {
-          const callIndex = call.index ?? 0;
-          const current = toolCalls.get(callIndex) ?? { id: '', name: '', arguments: '' };
-          if (call.id) current.id = call.id;
-          if (call.function?.name) current.name += call.function.name;
-          if (call.function?.arguments) current.arguments += call.function.arguments;
-          toolCalls.set(callIndex, current);
-          handlers.onToolCall?.(current);
-        }
-        if (typeof delta.content === 'string' && delta.content) {
-          content += delta.content;
-          handlers.onText?.(delta.content);
-        }
-      }
-    }
-  }
-  return {
-    content,
-    finishReason,
-    toolCalls: [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => call),
-  };
-}
-
 function resolveMistralKey(req, session) {
   const authHeader = String(req.headers.authorization || '');
   const fromHeader = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -697,7 +656,10 @@ function resolveMistralKey(req, session) {
 
 function readChat(session) {
   const stored = chatStore.get(userKey(session));
-  return Array.isArray(stored?.messages) ? stored : { messages: [], updatedAt: null };
+  const messages = (Array.isArray(stored?.messages) ? stored.messages : [])
+    .filter((message) => ['user', 'assistant'].includes(message?.role) && typeof message?.content === 'string')
+    .map((message) => ({ ...message, content: message.content.slice(0, 4000) }));
+  return { messages, updatedAt: stored?.updatedAt ?? null };
 }
 
 function appendChat(session, entries) {
@@ -708,31 +670,43 @@ function appendChat(session, entries) {
 }
 
 async function handleAnalyze(req, res, session) {
-  const budget = aiBudget(session);
+  const key = userKey(session);
+  if (aiActiveConversations.has(key)) return sendJson(res, 409, { error: 'An AI request is already running for this account' });
+  aiActiveConversations.add(key);
+  try {
+    await runAnalyze(req, res, session);
+  } finally {
+    aiActiveConversations.delete(key);
+  }
+}
+
+async function runAnalyze(req, res, session) {
+  const key = userKey(session);
+  const budget = aiBudget(key);
   if (!budget.allowed) {
-    return sendJson(res, 429, { error: `AI request budget exhausted (${budget.limit}/hour). Try again later.` });
+    return sendJson(res, 429, {
+      error: `AI request budget exhausted (${budget.limit}/hour or $${budget.costLimitUsd} estimated cost). Try again later.`,
+    });
   }
   const body = await readBody(req);
   const mistralKey = resolveMistralKey(req, session);
-  const model = String(body.model || config.mistralModel || 'mistral-small-latest').slice(0, 64);
-  const history = Array.isArray(body.messages)
-    ? body.messages
-        .slice(-30)
-        .map((message) => ({
-          role: message && message.role === 'assistant' ? 'assistant' : 'user',
-          content: String((message && message.content) || '').slice(0, 4000),
-        }))
-        .filter((message) => message.content)
-    : [];
+  const model = String(body.model || config.mistralModel || 'mistral-small-latest');
+  const rawMessage = typeof body.message === 'string' ? body.message : '';
+  const message = rawMessage.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
   if (!mistralKey) return sendJson(res, 400, { error: 'Mistral API key is required' });
-  if (!history.length) return sendJson(res, 400, { error: 'Message is required' });
+  if (!message || rawMessage.length > 4000) return sendJson(res, 400, { error: 'A message between 1 and 4000 characters is required' });
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) return sendJson(res, 400, { error: 'Invalid model identifier' });
 
   const cached = getCached(session);
   if (!cached) return sendJson(res, 409, { error: 'Sync your Hevy data first' });
 
   const goals = goalStoreFor(session);
-  const runner = createToolRunner(cached, { userKey: userKey(session), goals });
-  const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
+  const runner = createToolRunner(cached, { userKey: key, goals });
+  const ownedMessages = appendChat(session, [
+    { role: 'user', content: message, at: new Date().toISOString() },
+  ]).filter((entry) => entry.content).slice(-30).map((entry) => ({ role: entry.role, content: entry.content }));
+  /** @type {Array<Record<string, unknown>>} */
+  const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...ownedMessages];
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 180_000);
@@ -745,6 +719,13 @@ async function handleAnalyze(req, res, session) {
   let promptChars = 0;
   let rounds = 0;
   let streamStarted = false;
+  let latestContent = '';
+  let lastFinishReason = null;
+  /** @type {string | null} */
+  let localFinish = null;
+  let requestCost = 0;
+  let requestInputTokens = 0;
+  let requestOutputTokens = 0;
 
   const canWrite = () => !res.writableEnded && !res.destroyed;
   const startStream = () => {
@@ -762,9 +743,51 @@ async function handleAnalyze(req, res, session) {
     startStream();
     if (canWrite()) res.write(`data: ${JSON.stringify(payload)}\n\n`);
   };
+  const meta = () => ({
+    rounds,
+    toolCalls: toolLog.length,
+    promptTokensEst: estimateTokens(promptChars),
+    promptChars,
+    toolResultBytes: AI_TOOL_RESULT_BUDGET - budgetBytes,
+    dataSyncedAt: cached.syncedAt ?? null,
+    finishReason: localFinish ?? lastFinishReason,
+    inputTokens: requestInputTokens,
+    outputTokens: requestOutputTokens,
+    costUsd: Math.round(requestCost * 1_000_000) / 1_000_000,
+    budget: {
+      used: budget.count,
+      limit: budget.limit,
+      costUsd: Math.round(budget.entry.costUsd * 1_000_000) / 1_000_000,
+      costLimitUsd: config.aiCostLimitUsd,
+    },
+  });
+
+  const recordUsage = (round, requestChars) => {
+    const upstreamInput = Number(round.usage?.prompt_tokens);
+    const upstreamOutput = Number(round.usage?.completion_tokens);
+    const inputTokens = Number.isFinite(upstreamInput) && upstreamInput >= 0 ? upstreamInput : estimateTokens(requestChars);
+    const outputTokens = Number.isFinite(upstreamOutput) && upstreamOutput >= 0
+      ? upstreamOutput
+      : estimateTokens(JSON.stringify({ content: round.content, toolCalls: round.toolCalls }));
+    const cost = (inputTokens / 1000) * config.aiInputCostPer1K + (outputTokens / 1000) * config.aiOutputCostPer1K;
+    requestInputTokens += inputTokens;
+    requestOutputTokens += outputTokens;
+    requestCost += cost;
+    budget.entry.inputTokens += inputTokens;
+    budget.entry.outputTokens += outputTokens;
+    budget.entry.costUsd += cost;
+    if (budget.entry.costUsd > config.aiCostLimitUsd) {
+      throw new AiProtocolError(`AI estimated cost limit of $${config.aiCostLimitUsd} reached`, 'cost_limit', 429);
+    }
+  };
 
   const runRound = async (tools) => {
-    promptChars += JSON.stringify({ messages, tools: tools ?? null }).length;
+    if (budget.entry.costUsd >= config.aiCostLimitUsd) {
+      throw new AiProtocolError(`AI estimated cost limit of $${config.aiCostLimitUsd} reached`, 'cost_limit', 429);
+    }
+    const requestChars = JSON.stringify({ messages, tools: tools ?? null }).length;
+    promptChars += requestChars;
+    rounds += 1;
     const upstream = await requestMistral({ model, messages, apiKey: mistralKey, signal: controller.signal, tools });
     if (!upstream.ok) {
       const detail = await readErrorDetail(upstream);
@@ -776,7 +799,7 @@ async function handleAnalyze(req, res, session) {
     }
     let sawToolCall = false;
     let emittedText = false;
-    return readMistralStream(upstream, {
+    const round = await readMistralStream(upstream, {
       onToolCall: () => {
         if (sawToolCall) return;
         sawToolCall = true;
@@ -789,91 +812,82 @@ async function handleAnalyze(req, res, session) {
         emit({ delta: text });
       },
     });
+    latestContent = round.content;
+    lastFinishReason = round.finishReason;
+    recordUsage(round, requestChars);
+    return round;
   };
 
   try {
     let round = await runRound(TOOL_DEFINITIONS);
-    rounds = 1;
-    while (round.toolCalls.length && rounds < AI_MAX_ROUNDS) {
+    while (round.toolCalls.length) {
+      if (rounds >= AI_MAX_ROUNDS) {
+        localFinish = 'round_limit';
+        break;
+      }
+      const calls = validateToolCalls(round.toolCalls, runner.names());
+      if (budgetBytes < calls.length * MIN_TOOL_RESULT_BYTES) {
+        localFinish = 'tool_budget';
+        break;
+      }
       messages.push({
         role: 'assistant',
         content: round.content || '',
-        tool_calls: round.toolCalls.map((call) => ({
+        tool_calls: calls.map((call) => ({
           id: call.id,
           type: 'function',
-          function: { name: call.name, arguments: call.arguments || '{}' },
+          function: { name: call.name, arguments: call.arguments },
         })),
       });
-      for (const call of round.toolCalls) {
-        if (!call.name) continue;
-        const args = parseToolArguments(call.arguments);
-        const encoded = JSON.stringify(runner.call(call.name, args));
-        const cap = Math.min(budgetBytes, AI_TOOL_RESULT_MAX);
-        const truncated = encoded.length > cap;
-        const payload = truncated
-          ? JSON.stringify({
-              error: 'result_too_large',
-              tool: call.name,
-              bytes: encoded.length,
-              hint: 'Narrow the request: fewer days, a smaller limit, or one exercise at a time.',
-            })
-          : encoded;
-        budgetBytes = Math.max(0, budgetBytes - payload.length);
-        const entry = { name: call.name, arguments: args, bytes: payload.length, truncated };
+      for (let index = 0; index < calls.length; index += 1) {
+        const call = calls[index];
+        const reserve = (calls.length - index - 1) * MIN_TOOL_RESULT_BYTES;
+        const cap = Math.min(AI_TOOL_RESULT_MAX, budgetBytes - reserve);
+        const result = runner.call(call.name, call.args);
+        const encoded = encodeToolResult(result, call, cap);
+        budgetBytes = Math.max(0, budgetBytes - encoded.bytes);
+        const entry = {
+          name: call.name,
+          arguments: call.args,
+          bytes: encoded.bytes,
+          fullBytes: encoded.fullBytes,
+          truncated: encoded.truncated,
+        };
         toolLog.push(entry);
         emit({ tool: entry });
-        messages.push({ role: 'tool', name: call.name, tool_call_id: call.id || `call_${toolLog.length}`, content: payload });
+        messages.push({ role: 'tool', name: call.name, tool_call_id: call.id, content: encoded.payload });
       }
-      rounds += 1;
-      round = await runRound(TOOL_DEFINITIONS);
+      round = await runRound(rounds + 1 === AI_MAX_ROUNDS ? null : TOOL_DEFINITIONS);
     }
-    if (round.toolCalls.length) {
-      messages.push({
-        role: 'assistant',
-        content: round.content || '',
-        tool_calls: round.toolCalls.map((call) => ({
-          id: call.id,
-          type: 'function',
-          function: { name: call.name, arguments: call.arguments || '{}' },
-        })),
-      });
-      messages.push({
-        role: 'user',
-        content: 'Tool budget exhausted. Answer now using only the tool results above and state explicitly what you could not determine.',
-      });
-      round = await runRound(null);
-    }
-    const answer = round.content ?? '';
+    const answer = round.content || (localFinish === 'round_limit'
+      ? 'I reached the tool-round limit before I could verify a complete answer. Narrow the question or ask me to continue with a smaller request.'
+      : localFinish === 'tool_budget'
+        ? 'I reached the tool-result budget before I could verify a complete answer. Narrow the question or request fewer details.'
+        : '');
+    latestContent = answer;
+    const responseMeta = meta();
     appendChat(session, [
-      { role: 'user', content: history[history.length - 1].content, at: new Date().toISOString() },
-      { role: 'assistant', content: answer, at: new Date().toISOString(), toolCalls: toolLog.map((entry) => entry.name) },
+      { role: 'assistant', content: answer, at: new Date().toISOString(), toolCalls: toolLog, meta: responseMeta },
     ]);
-    emit({
-      meta: {
-        rounds,
-        toolCalls: toolLog.length,
-        promptTokensEst: estimateTokens(promptChars),
-        promptChars,
-        toolResultBytes: AI_TOOL_RESULT_BUDGET - budgetBytes,
-        dataSyncedAt: cached.syncedAt ?? null,
-        budget: { used: budget.count, limit: budget.limit },
-      },
-    });
+    emit({ meta: responseMeta });
     if (canWrite()) {
       res.write('data: [DONE]\n\n');
       res.end();
     }
   } catch (err) {
-    const message =
-      err.name === 'AbortError'
-        ? 'Mistral request timed out'
-        : err.statusCode === 502
-          ? err.message
-          : 'Mistral request failed';
+    const message = err.name === 'AbortError'
+      ? 'Mistral request timed out'
+      : err instanceof AiProtocolError || err.statusCode === 502
+        ? err.message
+        : 'Mistral request failed';
+    const responseMeta = meta();
+    appendChat(session, [
+      { role: 'assistant', content: latestContent, error: message, at: new Date().toISOString(), toolCalls: toolLog, meta: responseMeta },
+    ]);
     if (!streamStarted && !res.headersSent) {
-      sendJson(res, 502, { error: message });
+      sendJson(res, err.statusCode || 502, { error: message, code: err.code ?? 'ai_request_failed' });
     } else if (canWrite()) {
-      res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
+      emit({ error: message, code: err.code ?? 'ai_request_failed', meta: responseMeta });
       res.end();
     }
   } finally {
@@ -1089,9 +1103,14 @@ const routes = {
       contractTokensEst: estimateTokens(chars),
       limits: {
         maxRounds: AI_MAX_ROUNDS,
+        maxParallelToolCalls: MAX_PARALLEL_TOOL_CALLS,
         toolResultBudgetBytes: AI_TOOL_RESULT_BUDGET,
         perToolResultMaxBytes: AI_TOOL_RESULT_MAX,
+        minToolResultBytes: MIN_TOOL_RESULT_BYTES,
         requestsPerHour: config.aiRequestsPerHour,
+        costLimitUsd: config.aiCostLimitUsd,
+        estimatedInputCostPer1K: config.aiInputCostPer1K,
+        estimatedOutputCostPer1K: config.aiOutputCostPer1K,
       },
       privacy: {
         sendsToMistral: 'system prompt, your messages, tool schema and only the tool results the model asks for',
@@ -1309,6 +1328,7 @@ const routes = {
   },
 
   'DELETE /api/chat': (req, res, session) => {
+    if (aiActiveConversations.has(userKey(session))) return sendJson(res, 409, { error: 'Stop the active AI request before clearing the conversation' });
     chatStore.delete(userKey(session));
     sendJson(res, 200, { ok: true });
   },
