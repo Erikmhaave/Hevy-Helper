@@ -15,6 +15,7 @@ import { dataQuality } from './insights.js';
 import { routineAdherence } from './routines.js';
 
 const MAX_ENTRIES = 8;
+const MAX_QUERY_ENTRIES = 32;
 const store = new Map();
 
 function memoize(fn) {
@@ -35,10 +36,28 @@ export function derivedKey(cached, userKey = 'anon') {
     cached?.syncedAt ?? 'none',
     cached?.templatesSyncedAt ?? 'none',
     cached?.routinesSyncedAt ?? 'none',
+    cached?.measurementsSyncedAt ?? 'none',
+    cached?.lastEventSync ?? 'none',
+    new Date().toISOString().slice(0, 13),
     Array.isArray(cached?.templates) ? cached.templates.length : 0,
     Array.isArray(cached?.routines) ? cached.routines.length : 0,
     Array.isArray(cached?.workouts) ? cached.workouts.length : 0,
   ].join('|');
+}
+
+function cachedByDays(cache, value, compute) {
+  const numeric = Number(value);
+  const days = Number.isFinite(numeric) ? Math.min(3650, Math.max(1, Math.trunc(numeric))) : 28;
+  if (cache.has(days)) {
+    const entry = cache.get(days);
+    cache.delete(days);
+    cache.set(days, entry);
+    return entry;
+  }
+  const entry = compute(days);
+  cache.set(days, entry);
+  if (cache.size > MAX_QUERY_ENTRIES) cache.delete(cache.keys().next().value);
+  return entry;
 }
 
 export function createDerived(cached, { userKey = 'anon' } = {}) {
@@ -78,12 +97,10 @@ export function createDerived(cached, { userKey = 'anon' } = {}) {
     relative,
     today,
     compare(days = 28) {
-      if (!compareCache.has(days)) compareCache.set(days, comparePeriods(ctx, days));
-      return compareCache.get(days);
+      return cachedByDays(compareCache, days, (value) => comparePeriods(ctx, value));
     },
     window(days = 28) {
-      if (!windowCache.has(days)) windowCache.set(days, windowStats(ctx, { days }));
-      return windowCache.get(days);
+      return cachedByDays(windowCache, days, (value) => windowStats(ctx, { days: value }));
     },
     exercise(key) {
       return exerciseDetailFor(ctx, key);
@@ -97,7 +114,11 @@ export function createDerived(cached, { userKey = 'anon' } = {}) {
 export function getDerived(cached, userKey = 'anon') {
   const key = derivedKey(cached, userKey);
   const cachedEntry = store.get(key);
-  if (cachedEntry) return cachedEntry;
+  if (cachedEntry) {
+    store.delete(key);
+    store.set(key, cachedEntry);
+    return cachedEntry;
+  }
   const derived = createDerived(cached, { userKey });
   store.set(key, derived);
   if (store.size > MAX_ENTRIES) {

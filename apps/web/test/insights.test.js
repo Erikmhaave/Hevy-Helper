@@ -174,8 +174,19 @@ test('derived service memoizes per cache version', () => {
   assert.ok(derived.compare(28).windowDays === 28);
   assert.ok(derived.today().focus.length >= 0);
   assert.ok(derivedKey(cached, 'user-1') !== derivedKey({ ...cached, syncedAt: '2026-01-02T00:00:00.000Z' }, 'user-1'));
+  assert.ok(derivedKey(cached, 'user-1') !== derivedKey({ ...cached, measurementsSyncedAt: '2026-01-02T00:00:00.000Z' }, 'user-1'));
   const second = getDerived(cached, 'user-1');
   assert.equal(second, derived);
+});
+
+test('derived query caches normalize days and evict old entries', () => {
+  const derived = createDerived({ workouts: [], measurements: [], templates: [] });
+  const first = derived.compare(1);
+  for (let days = 2; days <= 40; days += 1) derived.compare(days);
+  assert.notEqual(derived.compare(1), first);
+  assert.equal(derived.compare('invalid').windowDays, 28);
+  assert.equal(derived.compare(100000).windowDays, 3650);
+  assert.equal(derived.window(-5).days, 1);
 });
 
 test('measurement composition handles missing body fat gracefully', () => {

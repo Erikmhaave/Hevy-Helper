@@ -34,7 +34,7 @@ function applyBootstrap(data) {
 
 export async function loadHome() {
   try {
-    const data = await api('/api/bootstrap');
+    const data = await api('/api/bootstrap?auto=1');
     if (!data.ready) {
       renderStats(emptyOverview());
       showToast(data.syncError ? `Sync failed: ${data.syncError}` : 'Press Sync to load your Hevy data', 'info');
