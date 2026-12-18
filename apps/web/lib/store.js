@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { errorCode, errorMessage } from './errors.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -98,6 +99,11 @@ export function decryptJson(payload, secret) {
   return JSON.parse(dec.toString('utf8'));
 }
 
+function commitSnapshot(target, snapshot) {
+  for (const key of Object.keys(target)) delete target[key];
+  Object.assign(target, snapshot);
+}
+
 class FileStore {
   #file;
   #data;
@@ -105,6 +111,7 @@ class FileStore {
   #serializeAsync;
   #version = 0;
   #persistedVersion = 0;
+  #pendingData = null;
   #writer = /** @type {Promise<void> | null} */ (null);
 
   constructor(file, data, serializeSync, serializeAsync) {
@@ -116,35 +123,54 @@ class FileStore {
 
   updateSync(mutator) {
     if (this.#writer) throw new Error(`Cannot synchronously write ${this.#file} while an async write is pending`);
-    mutator();
-    this.#version += 1;
-    const version = this.#version;
-    const payload = this.#serializeSync(this.#data);
+    const draft = structuredClone(this.#data);
+    mutator(draft);
+    const payload = this.#serializeSync(draft);
     writeFileAtomicSync(this.#file, payload);
-    this.#persistedVersion = version;
+    commitSnapshot(this.#data, draft);
+    this.#version += 1;
+    this.#persistedVersion = this.#version;
   }
 
   updateAsync(mutator) {
-    mutator();
+    const draft = structuredClone(this.#pendingData ?? this.#data);
+    mutator(draft);
+    this.#pendingData = draft;
     this.#version += 1;
     return this.#ensureWriter();
   }
 
   #ensureWriter() {
     if (!this.#writer) {
-      this.#writer = this.#drain().finally(() => {
-        this.#writer = null;
-      });
+      let resolveWriter = (value) => {};
+      let rejectWriter = (err) => {};
+      const writer = /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
+        resolveWriter = resolve;
+        rejectWriter = reject;
+      }));
+      this.#writer = writer;
+      this.#drain().then(() => resolveWriter(undefined), (err) => rejectWriter(err));
     }
     return this.#writer;
   }
 
   async #drain() {
-    while (this.#persistedVersion < this.#version) {
-      const version = this.#version;
-      const payload = await this.#serializeAsync(this.#data);
-      await writeFileAtomic(this.#file, payload);
-      this.#persistedVersion = version;
+    try {
+      while (this.#persistedVersion < this.#version) {
+        const version = this.#version;
+        const snapshot = structuredClone(this.#pendingData ?? this.#data);
+        const payload = await this.#serializeAsync(snapshot);
+        await writeFileAtomic(this.#file, payload);
+        commitSnapshot(this.#data, snapshot);
+        this.#persistedVersion = version;
+        if (version === this.#version) this.#pendingData = null;
+      }
+    } catch (err) {
+      this.#pendingData = null;
+      this.#version = this.#persistedVersion;
+      throw err;
+    } finally {
+      this.#writer = null;
     }
   }
 
@@ -155,11 +181,18 @@ class FileStore {
 }
 
 export class SecureFileStore {
-  constructor(filename, secret) {
+  /**
+   * @param {string} filename
+   * @param {string} secret
+   * @param {((value: any, key: string) => void) | null} [validateEntry]
+   */
+  constructor(filename, secret, validateEntry = null) {
     ensureDataDir();
     this.file = path.join(DATA_DIR, filename);
     this.secret = secret;
+    this.validateEntry = validateEntry;
     this.data = this.#load();
+    this.#validateAll();
     this.writer = new FileStore(
       this.file,
       this.data,
@@ -173,14 +206,19 @@ export class SecureFileStore {
     try {
       raw = fs.readFileSync(this.file, 'utf8');
     } catch (err) {
-      if (err?.code === 'ENOENT') return {};
+      if (errorCode(err) === 'ENOENT') return {};
       throw err;
     }
     try {
       return decryptJson(raw, this.secret);
     } catch (err) {
-      throw new Error(`Could not decrypt store ${this.file}: ${err?.message ?? 'invalid encrypted data'}`, { cause: err });
+      throw new Error(`Could not decrypt store ${this.file}: ${errorMessage(err, 'invalid encrypted data')}`, { cause: err });
     }
+  }
+
+  #validateAll() {
+    if (!this.validateEntry) return;
+    for (const [key, value] of Object.entries(this.data)) this.validateEntry(value, key);
   }
 
   get(key) {
@@ -192,26 +230,28 @@ export class SecureFileStore {
   }
 
   set(key, value) {
-    this.writer.updateSync(() => {
-      this.data[key] = value;
+    this.validateEntry?.(value, key);
+    this.writer.updateSync((draft) => {
+      draft[key] = value;
     });
   }
 
   setAsync(key, value) {
-    return this.writer.updateAsync(() => {
-      this.data[key] = value;
+    this.validateEntry?.(value, key);
+    return this.writer.updateAsync((draft) => {
+      draft[key] = value;
     });
   }
 
   delete(key) {
-    this.writer.updateSync(() => {
-      delete this.data[key];
+    this.writer.updateSync((draft) => {
+      delete draft[key];
     });
   }
 
   deleteAsync(key) {
-    return this.writer.updateAsync(() => {
-      delete this.data[key];
+    return this.writer.updateAsync((draft) => {
+      delete draft[key];
     });
   }
 
@@ -221,11 +261,18 @@ export class SecureFileStore {
 }
 
 export class JsonCache {
-  constructor(filename, secret = '') {
+  /**
+   * @param {string} filename
+   * @param {string} [secret]
+   * @param {((value: any, key: string) => void) | null} [validateEntry]
+   */
+  constructor(filename, secret = '', validateEntry = null) {
     ensureDataDir();
     this.file = path.join(DATA_DIR, filename);
     this.secret = secret;
+    this.validateEntry = validateEntry;
     this.data = this.#load();
+    this.#validateAll();
     this.writer = new FileStore(
       this.file,
       this.data,
@@ -239,14 +286,14 @@ export class JsonCache {
     try {
       raw = fs.readFileSync(this.file, 'utf8');
     } catch (err) {
-      if (err?.code === 'ENOENT') return {};
+      if (errorCode(err) === 'ENOENT') return {};
       throw err;
     }
     if (this.secret) {
       try {
         return decryptJson(raw, this.secret);
       } catch (err) {
-        throw new Error(`Could not decrypt cache ${this.file}; refusing to use plaintext or discard data: ${err?.message ?? 'invalid encrypted data'}`, { cause: err });
+        throw new Error(`Could not decrypt cache ${this.file}; refusing to use plaintext or discard data: ${errorMessage(err, 'invalid encrypted data')}`, { cause: err });
       }
     }
     return this.#parsePlain(raw);
@@ -258,19 +305,26 @@ export class JsonCache {
     return parsed;
   }
 
+  #validateAll() {
+    if (!this.validateEntry) return;
+    for (const [key, value] of Object.entries(this.data)) this.validateEntry(value, key);
+  }
+
   get(key) {
     return this.data[key];
   }
 
   set(key, value) {
-    this.writer.updateSync(() => {
-      this.data[key] = value;
+    this.validateEntry?.(value, key);
+    this.writer.updateSync((draft) => {
+      draft[key] = value;
     });
   }
 
   setAsync(key, value) {
-    return this.writer.updateAsync(() => {
-      this.data[key] = value;
+    this.validateEntry?.(value, key);
+    return this.writer.updateAsync((draft) => {
+      draft[key] = value;
     });
   }
 

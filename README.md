@@ -18,10 +18,14 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
   otherwise incremental `GET /v1/workouts/events?since=…`. Also syncs your **exercise templates**
   (muscle groups/equipment, refreshed monthly), **routines** (refreshed every 12 h) and **profile**.
   Results are cached on disk, so reopening the app costs zero Hevy calls. `GET /api/bootstrap?auto=1`
-  auto-syncs when the cache is older than `AUTO_SYNC_STALE_HOURS` (default 6).
+  auto-syncs when the cache is older than `AUTO_SYNC_STALE_HOURS` (default 6). Partial failures preserve the
+  last complete-sync watermark, identify the affected resources, and produce a visible partial-sync warning
+  instead of making the cache look fully current.
 - **Optional webhook** — set `HEVY_WEBHOOK=1` and register `POST /hevy-webhook` on your Hevy OAuth app to
   have new workouts appear immediately (`workout.created`, verified with HMAC-SHA256 over the raw body).
-  Requires a public HTTPS URL, so it only applies to deployments you host publicly.
+  Delivery records survive restarts, retries use bounded backoff, and concurrent duplicates for the same
+  workout share one durable registration write. Requires a public HTTPS URL, so it only applies to deployments
+  you host publicly.
 - **Export** — one row per set as CSV, the whole cache as JSON, and a self-contained printable HTML report.
 
 **Analysis**
@@ -67,8 +71,10 @@ Built from the official docs at [developers.hevy.com](https://developers.hevy.co
    npm start
    ```
 
-   No runtime dependencies — Node.js ≥ 20 standard library only. The single dev dependency is TypeScript,
-   used by `npm run check` to type-check the JSDoc annotations below (`npm install --prefix apps/web`, once).
+   The app has **zero runtime dependencies** and needs no build or install step: Node.js ≥ 20's standard
+   library is sufficient. Development-only dependencies provide JSDoc typechecking and the real-browser
+   smoke test; install them with `npm ci --prefix apps/web` when running those checks. They are not required
+   by `npm start` and are not shipped as application runtime packages.
 
 4. Open <http://localhost:3000>, click **Connect with Hevy**, approve the read-only scopes, then press
    **Sync** (or just wait — the first load auto-syncs).
@@ -135,7 +141,9 @@ picks tools, the server executes them over the local cache, and only the request
 | Per turn | max 4 model rounds, 40 KB total tool results, 12 KB per single result |
 | Temperature | 0.2 — this is a data-retrieval task, not a creative one |
 | Output cap | `MISTRAL_MAX_TOKENS` (default 2048) |
-| Budget | `AI_REQUESTS_PER_HOUR` (default 40) per browser session |
+| Request budget | `AI_REQUESTS_PER_HOUR` (default 40) per Hevy account |
+| Estimated cost budget | `AI_COST_LIMIT_USD` (default 5), using the configurable per-token estimates |
+| History | `CHAT_HISTORY_LIMIT` (default 80) persisted messages per account |
 
 Tools: `get_overview`, `get_recent_workouts`, `get_workout`, `list_exercises`, `get_exercise_history`,
 `get_stalled_exercises`, `get_records`, `get_measurements`, `get_training_load`, `search_workouts`,
@@ -153,19 +161,31 @@ round count, estimated prompt tokens, tool-result bytes and the cache sync times
 `GET /api/analyze/preview` returns the exact contract (system prompt, tool schemas, budgets, privacy posture)
 plus cache freshness and size, and backs the **What the AI can see** panel.
 
-`POST /api/analyze/verify` checks a key against `GET /v1/models` without spending tokens.
+`POST /api/analyze/verify` checks a key against `GET /v1/models` without spending tokens. The model dropdown
+uses those validated, dynamically retrieved ids rather than a hard-coded model list. One generation can run at
+a time per account; **Stop** aborts the browser request and propagates cancellation upstream, and the conversation
+records a cancelled answer instead of a misleading failure. **New chat** cancels the previous generation before
+clearing history. Cost totals are estimates for budget enforcement, not a Mistral billing statement.
 
 **Key handling.** The key lives in your browser's `localStorage` by default and is sent only in the
 `Authorization` header of each chat request. Tick *Keep the key in this server session* and it is stored
 encrypted inside the session record instead (still never logged), which removes it from any XSS blast radius.
 
-## Caching and derived data
+## Architecture, caching and derived data
 
-- `data/sessions.enc`, `data/cache.json`, `data/goals.enc`, `data/chats.enc` — AES-256-GCM encrypted with a
-  key derived from `SESSION_SECRET`; sessions and data are per Hevy user.
+- `server.js` composes configuration, routes and domain services without a web framework. Focused modules own
+  HTTP bodies/responses (`lib/http-transport.js`), static files and ETags (`lib/static-transport.js`), durable
+  webhook registration (`lib/webhook-registration.js`), runtime schemas (`lib/schemas.js`), and unknown-error
+  normalization (`lib/errors.js`).
+- `data/sessions.enc`, `data/cache.json`, `data/goals.enc`, `data/chats.enc` and `data/webhooks.enc` are
+  AES-256-GCM encrypted with a key derived from `SESSION_SECRET`; sessions and data are per Hevy user.
+- Store mutations use isolated drafts and atomic temporary-file renames. Memory exposes a new snapshot only
+  after its file write succeeds; async writes are serialized and coalesced without dropping accepted keys.
+  Runtime validators reject malformed records at load and write boundaries instead of silently discarding them.
 - Everything expensive (overview, exercise index, balance, progress, quality, routine adherence, comparisons)
   is memoized per cache version in `lib/derived.js`, so switching tabs or chatting does not recompute the
-  history, and a sync invalidates it automatically.
+  history, and a sync invalidates it automatically. Workout filtering precedes pagination statistics, muscle
+  attribution is reused, chart points are downsampled, exports stream, and superseded browser requests abort.
 - Goals are stored per user (`data/goals.enc`) and feed projections, the deload cadence and the AI coach.
 
 ## Optional write-back
@@ -201,32 +221,41 @@ above when enabled). Rate limit reference: <https://developers.hevy.com/rate-lim
 ## Testing
 
 ```bash
-npm test        # node:test suites: unit, analytics, coach contract, frontend wiring, end-to-end
-npm run check   # syntax check every module, then type-check the backend
+npm run lint          # built-in safety/architecture policy checks; no lint dependency
+npm test              # node:test unit, integration, API, frontend and DOM-stub suites
+npm run check         # syntax-check every module, then type-check backend JavaScript
+npm run coverage      # the same tests with Node's built-in coverage report
+npm run browser:install  # once, with system-package access: install Chromium for Playwright
+npm run test:browser  # real headless Chromium against a seeded loopback server
 ```
 
 - `test/*.test.js` covers the pure modules with fixture workouts: set normalization, taxonomy inference,
   overview/streaks, period comparison, muscle balance and split detection, train-today, progression state
-  machine, deload/detraining, data quality, goals, routine adherence, exports.
+  machine, deload/detraining, data quality, goals, routine adherence and exports.
+- `test/architecture.test.js` injects write failures and delayed writes to verify schema rejection, snapshot
+  isolation, rollback, coalescing and concurrent webhook registration. `test/transport.test.js` exercises
+  compression, body limits, ETags and static-file containment over real loopback HTTP.
 - `test/coach.test.js` pins the tool contract and routes a golden set of questions to their expected tools.
-- `test/frontend.test.js` checks that every DOM id and named import the frontend uses actually exists.
-- `test/e2e.test.js` boots the real server against a seeded cache and renders every page through a DOM stub,
-  so a broken endpoint or render throws in CI.
-- `npm run check` runs `node --check` on every module and then `tsc -p tsconfig.json`. The compiler runs
-  with `checkJs` and `strictNullChecks` over `server.js`, `lib/` and `types.d.ts`, with no build step and no
-  emitted output: `types.d.ts` holds the Hevy data model, the normalized set/totals shapes and the
-  `TrainingContext`, and the modules annotate their boundaries with JSDoc. That is what makes nullable
-  measurements, a null `topSet` and mistyped totals a CI failure instead of a runtime surprise.
-- `.github/workflows/ci.yml` installs the dev dependency and runs both commands on Node 20 and 22.
+  `test/frontend.test.js` checks that every DOM id and named import the frontend uses actually exists.
+- `test/e2e.test.js` boots the real server against a seeded cache and renders every page through a **DOM stub**.
+  `scripts/browser-smoke.js` is separate and stronger: it drives actual Chromium, checks home/today/balance
+  rendering, SVG charts, navigation state and the kg/lb interaction, and fails on browser console/page errors.
+- `npm run check` runs `node --check` on every module and then `tsc -p tsconfig.json`. The compiler uses
+  `checkJs` with `strict: true` **but `noImplicitAny: false`** for legacy JavaScript boundaries; the other
+  strict-family checks, including strict null checks, remain active. This is not full implicit-any strictness.
+  There is no emit or build step. `types.d.ts` holds the Hevy data model, normalized set/totals shapes and
+  `TrainingContext`, while module boundaries use JSDoc annotations.
+- `.github/workflows/ci.yml` runs lint, tests and typechecks on Node 20 and 22. Node 22 additionally runs the
+  coverage report and installs Chromium for the real-browser smoke test.
 
 ## Security notes
 
 - Binds to `127.0.0.1` by default (override with `HOST`, e.g. the Docker image sets `HOST=0.0.0.0`). If you
   expose it to a network, put it behind a TLS-terminating reverse proxy — the app has no TLS of its own.
-- Session cookie is `HttpOnly`, `SameSite=Lax`; Hevy tokens, goals and chats are AES-256-GCM encrypted at
-  rest (key derived from `SESSION_SECRET`, which must contain at least 32 random characters); the Hevy
-  client secret never leaves the server. Corrupt stores or wrong keys fail closed instead of being
-  silently replaced or downgraded to plaintext.
+- Session cookie is `HttpOnly`, `SameSite=Lax`; Hevy tokens, cached training data, goals, chats and webhook
+  records are AES-256-GCM encrypted at rest (key derived from `SESSION_SECRET`, which must contain at least
+  32 random characters); the Hevy client secret never leaves the server. Corrupt stores, wrong keys and
+  schema-invalid records fail closed instead of being silently replaced or downgraded to plaintext.
 - The OAuth `state` parameter is validated on callback and the session ID rotates after login. The
   webhook verifies `Hevy-Signature` with a constant-time comparison before parsing the body.
 - State-changing API requests require the `X-Hevy-Helper-Request: 1` header and same-origin protection;
@@ -243,3 +272,5 @@ npm run check   # syntax check every module, then type-check the backend
 - MEV/MAV/MRV and relative-strength tiers are configurable **defaults**, not personalised prescriptions.
 - Day bucketing uses the calendar date in the workout's timestamp; there is no timezone setting.
 - Hevy's `pageSize` cap is 10, so the first sync of a long history costs ~1 request per 10 workouts.
+- The real-browser smoke test currently covers Chromium, not a cross-browser/device matrix. AI cost caps use
+  local token-price estimates and can differ from provider invoices.

@@ -6,6 +6,10 @@
   "scripts": {
     "start": "npm --prefix apps/web start",
     "test": "npm --prefix apps/web test",
+    "coverage": "npm --prefix apps/web run coverage",
+    "test:browser": "npm --prefix apps/web run test:browser",
+    "browser:install": "npm --prefix apps/web run browser:install",
+    "lint": "npm --prefix apps/web run lint",
     "check": "npm --prefix apps/web run check"
   }
 }

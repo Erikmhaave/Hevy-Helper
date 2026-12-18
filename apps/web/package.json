@@ -10,11 +10,16 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/*.test.js",
+    "coverage": "node --experimental-test-coverage --test test/*.test.js",
+    "test:browser": "node scripts/browser-smoke.js",
+    "browser:install": "playwright install --with-deps chromium",
+    "lint": "node scripts/policy-lint.js",
     "check": "npm run syntax && npm run types",
-    "syntax": "node --check server.js && for f in lib/*.js public/src/js/*.js; do node --check \"$f\" || exit 1; done",
+    "syntax": "node --check server.js && for f in lib/*.js public/src/js/*.js scripts/*.js; do node --check \"$f\" || exit 1; done",
     "types": "tsc -p tsconfig.json"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^20.19.43",
     "typescript": "^7.0.2"
   }

@@ -2,9 +2,6 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { authorizeUrl, exchangeCode, HevyClient, ScopeError } from './lib/hevy.js';
 import { SecureFileStore, JsonCache } from './lib/store.js';
@@ -22,6 +19,11 @@ import { getDerived, invalidateDerived } from './lib/derived.js';
 import { goalProgress, sanitizeGoals } from './lib/goals.js';
 import { buildReportHtml, exportCsvRows, exportJsonChunks } from './lib/report.js';
 import { dayKey, todayKey } from './lib/util.js';
+import { errorCode, errorMessage, errorName, errorStatusCode } from './lib/errors.js';
+import { validateCachedData, validateChat, validateGoals, validateSession, validateWebhook } from './lib/schemas.js';
+import { createWebhookRegistrar } from './lib/webhook-registration.js';
+import { acceptsGzip, createHttpTransport, parseCookies } from './lib/http-transport.js';
+import { createStaticTransport } from './lib/static-transport.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -94,36 +96,11 @@ if (config.sessionSecret.length < 32) {
   process.exit(1);
 }
 
-const sessions = new SecureFileStore('sessions.enc', config.sessionSecret);
-const cache = new JsonCache('cache.json', config.sessionSecret);
-const goalsStore = new SecureFileStore('goals.enc', config.sessionSecret);
-const chatStore = new SecureFileStore('chats.enc', config.sessionSecret);
-const webhookStore = new SecureFileStore('webhooks.enc', config.sessionSecret);
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json',
-};
-
-function parseCookies(req) {
-  const out = {};
-  const raw = req.headers.cookie || '';
-  for (const part of raw.split(';')) {
-    const index = part.indexOf('=');
-    if (index > -1) {
-      try {
-        out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
-      } catch {}
-    }
-  }
-  return out;
-}
+const sessions = new SecureFileStore('sessions.enc', config.sessionSecret, validateSession);
+const cache = new JsonCache('cache.json', config.sessionSecret, validateCachedData);
+const goalsStore = new SecureFileStore('goals.enc', config.sessionSecret, validateGoals);
+const chatStore = new SecureFileStore('chats.enc', config.sessionSecret, validateChat);
+const webhookStore = new SecureFileStore('webhooks.enc', config.sessionSecret, validateWebhook);
 
 const SESSION_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 const clientStates = new Map();
@@ -155,7 +132,7 @@ function getSession(req) {
   const session = sessions.get(sid);
   if (!session) return null;
   if (session.createdAt && Date.now() - session.createdAt > SESSION_MAX_AGE_MS) {
-    sessions.deleteAsync(sid).catch((err) => console.error(`Could not remove expired session: ${err?.message ?? 'write failed'}`));
+    sessions.deleteAsync(sid).catch((err) => console.error(`Could not remove expired session: ${errorMessage(err, 'write failed')}`));
     pruneClientStates();
     return null;
   }
@@ -175,8 +152,7 @@ function makeClient(session) {
         for (const sid of sessions.keys()) {
           const current = sessions.get(sid);
           if (current && userKey(current) === key) {
-            current.tokens = tokens;
-            writes.push(sessions.setAsync(sid, current));
+            writes.push(sessions.setAsync(sid, { ...current, tokens }));
           }
         }
         session.tokens = tokens;
@@ -224,6 +200,9 @@ const SECURITY_HEADERS = {
   ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
 };
 
+const { sendJson, sendText, sendChunks, readRawBody, readBody } = createHttpTransport(SECURITY_HEADERS);
+const serveStatic = createStaticTransport(PUBLIC_DIR, SECURITY_HEADERS);
+
 function cookieFlags() {
   return `HttpOnly; SameSite=Lax; Path=/${isHttps ? '; Secure' : ''}`;
 }
@@ -263,100 +242,6 @@ function rejectInvalidCsrf(req, res) {
   return true;
 }
 
-function acceptsGzip(req) {
-  let gzip = -1;
-  let wildcard = -1;
-  for (const entry of String(req.headers['accept-encoding'] ?? '').split(',')) {
-    const [rawName, ...params] = entry.trim().toLowerCase().split(';');
-    const name = rawName.trim();
-    const qParam = params.map((param) => param.trim()).find((param) => param.startsWith('q='));
-    const quality = qParam ? Number(qParam.slice(2)) : 1;
-    if (name === 'gzip') gzip = Number.isFinite(quality) ? quality : 0;
-    else if (name === '*') wildcard = Number.isFinite(quality) ? quality : 0;
-  }
-  return (gzip >= 0 ? gzip : Math.max(0, wildcard)) > 0;
-}
-
-function sendBuffer(req, res, status, body, contentType, headers = {}) {
-  const buffer = Buffer.isBuffer(body) ? body : Buffer.from(String(body));
-  const gzip = buffer.length >= 1024 && acceptsGzip(req);
-  res.writeHead(status, {
-    'Content-Type': contentType,
-    'Cache-Control': 'no-store',
-    Vary: 'Accept-Encoding',
-    ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
-    ...SECURITY_HEADERS,
-    ...headers,
-  });
-  if (!gzip) {
-    res.end(buffer);
-    return;
-  }
-  zlib.gzip(buffer, (err, compressed) => {
-    if (err) {
-      res.destroy(err);
-      return;
-    }
-    res.end(compressed);
-  });
-}
-
-function sendJson(res, status, obj, headers = {}) {
-  sendBuffer(res.req, res, status, JSON.stringify(obj), 'application/json; charset=utf-8', headers);
-}
-
-function sendText(res, status, text, contentType, headers = {}) {
-  sendBuffer(res.req, res, status, text, contentType, headers);
-}
-
-async function sendChunks(req, res, chunks) {
-  const source = Readable.from(chunks);
-  if (acceptsGzip(req)) await pipeline(source, zlib.createGzip(), res);
-  else await pipeline(source, res);
-}
-
-function readRawBody(req, limit = 512 * 1024) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    let rejected = false;
-    const chunks = [];
-    req.on('data', (chunk) => {
-      if (rejected) return;
-      size += chunk.length;
-      if (size > limit) {
-        rejected = true;
-        /** @type {Error & { statusCode?: number }} */
-        const error = new Error('Body too large');
-        error.statusCode = 413;
-        reject(error);
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (!rejected) resolve(Buffer.concat(chunks).toString('utf8'));
-    });
-    req.on('error', (err) => {
-      if (!rejected) reject(err);
-    });
-  });
-}
-
-async function readBody(req, limit = 512 * 1024) {
-  const raw = await readRawBody(req, limit);
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Expected an object');
-    return parsed;
-  } catch {
-    /** @type {Error & { statusCode?: number }} */
-    const error = new Error('Invalid JSON body; expected an object');
-    error.statusCode = 400;
-    throw error;
-  }
-}
-
 const syncInFlight = new Set();
 
 async function syncUserData(session, { reasons = ['manual'] } = {}) {
@@ -391,7 +276,7 @@ async function doSyncUserData(session, reasons) {
       scope: err instanceof ScopeError ? err.scope : scope,
       path,
       at: new Date().toISOString(),
-      message: err?.message ?? 'Sync failed',
+      message: errorMessage(err, 'Sync failed'),
     };
     currentWarnings.push(warning);
     warningMap.set(path, warning);
@@ -535,12 +420,13 @@ async function doSyncUserData(session, reasons) {
 /** @type {NodeJS.Timeout | null} */
 let webhookTimer = null;
 let webhookRunning = false;
+const registerWebhook = createWebhookRegistrar(webhookStore);
 
 function scheduleWebhookProcessing(delay = 0) {
   if (webhookTimer || webhookRunning) return;
   webhookTimer = setTimeout(() => {
     webhookTimer = null;
-    processWebhookQueue().catch((err) => console.error('Webhook queue processing failed', err?.message ?? err));
+    processWebhookQueue().catch((err) => console.error('Webhook queue processing failed', errorMessage(err)));
   }, Math.max(0, delay));
   webhookTimer.unref();
 }
@@ -582,7 +468,7 @@ async function processWebhookQueue() {
           ...record,
           attempts,
           nextAttemptAt,
-          lastError: err?.message ?? 'Workout sync failed',
+          lastError: errorMessage(err, 'Workout sync failed'),
         });
       }
     }
@@ -916,14 +802,14 @@ async function runAnalyze(req, res, session) {
       res.end();
     }
   } catch (err) {
-    const cancelled = clientCancelled && err.name === 'AbortError';
+    const cancelled = clientCancelled && errorName(err) === 'AbortError';
     if (cancelled) localFinish = 'cancelled';
     const message = timedOut
       ? 'Mistral request timed out'
-      : err.name === 'AbortError'
+      : errorName(err) === 'AbortError'
         ? 'Mistral request cancelled'
-        : err instanceof AiProtocolError || err.statusCode === 502
-          ? err.message
+        : err instanceof AiProtocolError || errorStatusCode(err) === 502
+          ? errorMessage(err)
           : 'Mistral request failed';
     const responseMeta = meta();
     await appendChat(session, [
@@ -938,9 +824,9 @@ async function runAnalyze(req, res, session) {
     ]);
     if (cancelled) return;
     if (!streamStarted && !res.headersSent) {
-      sendJson(res, err.statusCode || 502, { error: message, code: err.code ?? 'ai_request_failed' });
+      sendJson(res, errorStatusCode(err) || 502, { error: message, code: errorCode(err) ?? 'ai_request_failed' });
     } else if (canWrite()) {
-      emit({ error: message, code: err.code ?? 'ai_request_failed', meta: responseMeta });
+      emit({ error: message, code: errorCode(err) ?? 'ai_request_failed', meta: responseMeta });
       res.end();
     }
   } finally {
@@ -976,7 +862,7 @@ async function handleVerifyKey(req, res, session) {
     const models = modelIds.slice(0, 100);
     return sendJson(res, 200, { ok: true, status: upstream.status, models: modelIds.length, modelIds: models, sample: models.slice(0, 6) });
   } catch (err) {
-    const message = err.name === 'AbortError' ? 'Key check timed out' : 'Could not reach the Mistral API';
+    const message = errorName(err) === 'AbortError' ? 'Key check timed out' : 'Could not reach the Mistral API';
     return sendJson(res, 200, { ok: false, status: 0, message });
   } finally {
     clearTimeout(timer);
@@ -1042,6 +928,7 @@ function cachedSummary(cached) {
 async function handleBootstrap(req, res, session, url) {
   const auto = url.searchParams.get('auto') === '1';
   let cached = getCached(session);
+  /** @type {string | null} */
   let syncError = null;
   const lastAttempt = cached?.lastSyncAttemptAt ?? cached?.syncedAt;
   const staleHours = lastAttempt ? (Date.now() - new Date(lastAttempt).getTime()) / 3_600_000 : Infinity;
@@ -1049,7 +936,7 @@ async function handleBootstrap(req, res, session, url) {
     try {
       cached = await syncUserData(session, { reasons: [cached ? 'auto-stale' : 'auto-first'] });
     } catch (err) {
-      syncError = err.message;
+      syncError = errorMessage(err);
       cached = getCached(session);
     }
   }
@@ -1199,7 +1086,7 @@ const routes = {
         syncStatus: cachedSummary(data),
       });
     } catch (err) {
-      sendJson(res, err.statusCode || 502, { error: err.message });
+      sendJson(res, errorStatusCode(err) || 502, { error: errorMessage(err) });
     }
   },
 
@@ -1477,8 +1364,8 @@ const routes = {
       }
       sendJson(res, 200, { ok: true, measurement: saved, upstream: result ?? null, cacheWarning: cacheWarning || null });
     } catch (err) {
-      sendJson(res, err.code === 'missing_scope' ? 403 : 502, {
-        error: err.code === 'missing_scope' ? 'The OAuth app needs the modify-body-measurement scope for this.' : err.message,
+      sendJson(res, errorCode(err) === 'missing_scope' ? 403 : 502, {
+        error: errorCode(err) === 'missing_scope' ? 'The OAuth app needs the modify-body-measurement scope for this.' : errorMessage(err),
       });
     }
   },
@@ -1539,8 +1426,8 @@ const routes = {
       invalidateDerived(userKey(session));
       sendJson(res, 200, { ok: true, routine: result ?? null });
     } catch (err) {
-      sendJson(res, err.code === 'missing_scope' ? 403 : 502, {
-        error: err.code === 'missing_scope' ? 'The OAuth app needs the modify-routine scope for this.' : err.message,
+      sendJson(res, errorCode(err) === 'missing_scope' ? 403 : 502, {
+        error: errorCode(err) === 'missing_scope' ? 'The OAuth app needs the modify-routine scope for this.' : errorMessage(err),
       });
     }
   },
@@ -1584,20 +1471,8 @@ const HELP_ROUTES = [
         return sendJson(res, 400, { error: 'Expected a workout.created event with workoutId and userId' });
       }
       if (workoutId.length > 200 || userId.length > 200) return sendJson(res, 400, { error: 'Webhook identifiers are too long' });
-      const key = `${userId}:${workoutId}`;
-      const existing = webhookStore.get(key);
-      if (!existing) {
-        await webhookStore.setAsync(key, {
-          userId,
-          workoutId,
-          status: 'pending',
-          attempts: 0,
-          receivedAt: new Date().toISOString(),
-          nextAttemptAt: 0,
-          lastError: null,
-        });
-      }
-      sendJson(res, 200, { ok: true, queued: true, duplicate: !!existing });
+      const duplicate = await registerWebhook(userId, workoutId);
+      sendJson(res, 200, { ok: true, queued: true, duplicate });
       scheduleWebhookProcessing(0);
     },
   ],
@@ -1723,53 +1598,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 404, { error: 'Not found' });
     }
 
-    const filePath = pathName === '/' ? '/index.html' : pathName;
-    const resolved = path.normalize(path.join(PUBLIC_DIR, filePath));
-    if (resolved !== PUBLIC_DIR && !resolved.startsWith(`${PUBLIC_DIR}${path.sep}`)) {
-      res.writeHead(403);
-      return res.end('Forbidden');
-    }
-    fs.stat(resolved, (err, stat) => {
-      if (err || !stat?.isFile()) {
-        if (!authed) {
-          res.writeHead(302, { Location: '/', ...SECURITY_HEADERS });
-          return res.end();
-        }
-        res.writeHead(404, { 'Content-Type': 'text/plain', ...SECURITY_HEADERS });
-        return res.end('Not found');
-      }
-      const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
-      const revalidated = String(req.headers['if-none-match'] ?? '')
-        .split(',')
-        .map((value) => value.trim().replace(/^W\//, ''))
-        .some((value) => value === '*' || value === etag);
-      if (revalidated) {
-        res.writeHead(304, { 'Cache-Control': 'no-cache', ETag: etag, ...SECURITY_HEADERS });
-        res.end();
-        return;
-      }
-      const extension = path.extname(resolved);
-      const compressible = ['.html', '.js', '.css', '.svg', '.json', '.webmanifest'].includes(extension);
-      const gzip = compressible && stat.size >= 1024 && acceptsGzip(req);
-      res.writeHead(200, {
-        'Content-Type': MIME[extension] || 'application/octet-stream',
-        'Cache-Control': 'no-cache',
-        ETag: etag,
-        Vary: 'Accept-Encoding',
-        ...(gzip ? { 'Content-Encoding': 'gzip' } : { 'Content-Length': stat.size }),
-        ...SECURITY_HEADERS,
-      });
-      const source = fs.createReadStream(resolved);
-      const streaming = gzip ? pipeline(source, zlib.createGzip(), res) : pipeline(source, res);
-      streaming.catch((streamError) => {
-        if (!res.destroyed) res.destroy(streamError);
-      });
-    });
+    await serveStatic(req, res, pathName, Boolean(authed));
   } catch (err) {
     console.error(err);
     if (!res.headersSent) {
-      const status = err.statusCode || 500;
-      sendJson(res, status, { error: status === 500 ? 'Internal error' : err.message });
+      const status = errorStatusCode(err) || 500;
+      sendJson(res, status, { error: status === 500 ? 'Internal error' : errorMessage(err) });
     } else {
       res.end();
     }

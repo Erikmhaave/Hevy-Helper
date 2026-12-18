@@ -3,6 +3,7 @@ import { getDerived } from './derived.js';
 import { goalProgress } from './goals.js';
 import { analyzeComposition, analyzeMeasurements, analyzeWeight } from './progress.js';
 import { resolveExerciseKey } from './exercises.js';
+import { errorMessage } from './errors.js';
 
 const MAX_EXERCISE_ENTRIES = 40;
 const MAX_SESSION_ENTRIES = 20;
@@ -742,7 +743,7 @@ export function createToolRunner(cached, options = {}) {
       try {
         return handler(args ?? {});
       } catch (err) {
-        return { error: 'tool_failed', tool: name, message: err?.message ?? 'unknown error' };
+        return { error: 'tool_failed', tool: name, message: errorMessage(err, 'unknown error') };
       }
     },
   };
